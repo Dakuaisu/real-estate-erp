@@ -1,0 +1,45 @@
+{
+  "name": "real-estate-erp",
+  "version": "0.1.0",
+  "private": true,
+  "sideEffects": false,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "test:sql": "node scripts/run-sql-tests.mjs",
+    "seed:local": "node --env-file=.env.local scripts/seed-local-users.mjs",
+    "backfill:drive": "node --env-file=.env.local scripts/backfill-drive-folders.mjs",
+    "test:sql:bash": "./scripts/run-sql-tests.sh",
+    "bench": "node scripts/bench.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "drive:authorize": "node scripts/authorize-drive.mjs",
+    "drive:check": "node --env-file=.env.local scripts/drive-check.mjs",
+    "drive:folders": "node --env-file=.env.local scripts/drive-folders.mjs"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.4",
+    "@supabase/supabase-js": "^2.111.0",
+    "@tanstack/react-query": "^5.101.4",
+    "googleapis": "^173.0.0",
+    "next": "15.5.22",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "server-only": "^0.0.1",
+    "write-excel-file": "^4.1.1"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "^3",
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^9",
+    "eslint-config-next": "15.5.22",
+    "tailwindcss": "^4",
+    "typescript": "^5",
+    "vitest": "^4.1.10"
+  }
+}

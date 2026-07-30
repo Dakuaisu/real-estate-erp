@@ -1,0 +1,52 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+# ...except the example, which documents every variable the app needs and
+# contains no secrets. `.env*` was swallowing it, so the one file that tells a
+# new deployment what to set was the one file never committed.
+!.env.example
+
+# The OAuth client JSON downloaded from the Google Cloud console during Drive
+# setup, and anything a token flow writes beside it. These land in the working
+# directory and are exactly as sensitive as .env.local.
+client_secret*.json
+client_secrets.json
+token.json
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
