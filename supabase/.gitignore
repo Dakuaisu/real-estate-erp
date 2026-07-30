@@ -1,0 +1,25 @@
+# Local Supabase CLI state. None of this describes the project — it is
+# regenerated from scratch every time `supabase start` brings the local stack
+# up, and it is meaningless on any machine but the one that wrote it.
+#
+# `supabase init` normally writes this file. Ours was missing, so the CLI's
+# scratch directories were showing up as untracked and would have been swept
+# into the first `git add -A`. That matters more than tidiness: .temp/start-secrets
+# holds the local stack's credentials, including a TLS private key for the Kong
+# gateway and the local Postgres password. They are local-only and grant nothing
+# in production, but a committed private key trips every secret scanner there is
+# and, in a repo that is ever made public, reads far worse than it is.
+.branches
+.temp
+
+# Saved SQL from the Studio editor. Scratch by nature — the queries that matter
+# live in migrations/ and tests/, where they run in order and are reviewed.
+snippets
+
+# Belt and braces. The root .gitignore's `.env*` is unanchored and already
+# matches at this depth; this repeats it so the rule survives someone tightening
+# that pattern to `/.env*` later.
+.env
+.env.keys
+.env.local
+.env.*.local

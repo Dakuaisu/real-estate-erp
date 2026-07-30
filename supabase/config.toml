@@ -1,0 +1,63 @@
+# =============================================================================
+# Supabase CLI configuration — LOCAL DEVELOPMENT ONLY.
+#
+# `supabase start` uses this to run the whole stack in Docker: Postgres, Auth,
+# PostgREST and Studio. It applies everything in supabase/migrations and then
+# supabase/seed.sql, so a fresh checkout gets a working database in one command.
+#
+# None of this affects the hosted project. Region (Mumbai / ap-south-1), the SMS
+# provider and the real auth settings are all configured in the dashboard —
+# see README sections 2 and 5.
+# =============================================================================
+
+project_id = "rent-collections"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+shadow_port = 54320
+
+[db.seed]
+enabled = true
+sql_paths = ["./seed.sql"]
+
+[studio]
+enabled = true
+port = 54323
+
+[auth]
+enabled = true
+site_url = "http://localhost:3000"
+additional_redirect_urls = ["http://localhost:3000"]
+jwt_expiry = 3600
+enable_refresh_token_rotation = true
+
+# Accounts are only ever created by the Owner/Admin (spec Section 7.7), so
+# self-registration is off. THIS is the key for that job: it guards the signup
+# endpoint only and leaves sign-in alone. Creating users through the Auth admin
+# API — which is what the Staff screen and scripts/seed-local-users.mjs both do —
+# bypasses it entirely.
+enable_signup = false
+
+[auth.email]
+# MUST stay true. Despite the name, `auth.email.enable_signup` is the email
+# PROVIDER switch, not just a registration toggle — setting it false turns off
+# email authentication altogether and every sign-in attempt fails with
+# "Email logins are disabled". Use the project-level `auth.enable_signup` above
+# to block self-registration instead.
+enable_signup = true
+
+# No mail server locally; skipping confirmation is what makes sign-in work
+# immediately after an account is created. The hosted project should keep
+# confirmations on.
+enable_confirmations = false
+
+# There is deliberately no [auth.sms] section. Every role signs in with email and
+# password, so no SMS provider is configured and no TRAI DLT registration is
+# needed — see ASSUMPTIONS.md 6.9.
