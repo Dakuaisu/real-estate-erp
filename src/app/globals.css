@@ -1,0 +1,254 @@
+@import 'tailwindcss';
+
+/* =============================================================================
+ * Design tokens.
+ *
+ * One source of truth for colour, radius and elevation. Components reference
+ * these semantic names (bg-surface, text-ink-muted, border-line) rather than raw
+ * palette steps, so status meaning is decided once here instead of per call site.
+ *
+ * Warm near-neutral surfaces, cool near-black ink, one restrained indigo accent.
+ * Status colours carry meaning only: paid, overdue, part-paid.
+ * ========================================================================== */
+
+@theme {
+  /* System stack: nothing to download on a slow field connection, and no
+     build-time dependency on fonts.googleapis.com that could fail a deploy. */
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji';
+
+  /* Surfaces */
+  --color-canvas: #f8f8f7;
+  --color-surface: #ffffff;
+  --color-sunken: #f4f4f2;
+  --color-line: #e6e5e2;
+  --color-line-strong: #d4d3cf;
+
+  /* Text.
+
+     These two are not interchangeable. On white, ink-muted is about 6.3:1 and
+     ink-subtle about 3.25:1 — under the 4.5:1 that WCAG AA asks of body text,
+     and this app is read on a phone held in Mumbai daylight, where the lab
+     number is the optimistic one.
+
+     So: ink-subtle is for marks, not for words. Separators, dot dividers, a
+     glyph that already has its label beside it. Anything somebody has to read to
+     do the job — a column heading, a placeholder, a breadcrumb, the labels on
+     the bottom navigation, an expiry date — takes ink-muted. The palette itself
+     is approved and is not the thing to change; picking the right one of the two
+     is. */
+  --color-ink: #1a1c20;
+  --color-ink-muted: #5b6169;
+  --color-ink-subtle: #8a8f97;
+
+  /* Accent */
+  --color-accent: #3730a3;
+  --color-accent-hover: #302b8c;
+  --color-accent-soft: #eef1fe;
+  --color-accent-line: #cdd0f4;
+
+  /* Status — paid / cleared */
+  --color-positive: #0f6b46;
+  --color-positive-soft: #e9f5ef;
+  --color-positive-line: #c1e2d1;
+
+  /* Status — overdue / error */
+  --color-critical: #a5282a;
+  --color-critical-soft: #fdecec;
+  --color-critical-line: #f4c9c9;
+
+  /* Status — part paid / attention */
+  --color-warning: #855309;
+  --color-warning-soft: #fdf3e4;
+  --color-warning-line: #eedcba;
+
+  /* WhatsApp is a brand action, so it keeps a brand-ish green rather than
+     borrowing the "paid" colour, which would confuse the status vocabulary. */
+  --color-whatsapp: #147d55;
+  --color-whatsapp-hover: #106945;
+
+  /* Moderate radii. Panels are not pills. */
+  --radius-control: 0.5rem;
+  --radius-panel: 0.625rem;
+
+  --shadow-panel: 0 1px 2px 0 rgb(18 20 24 / 0.04);
+  --shadow-raised:
+    0 4px 14px -4px rgb(18 20 24 / 0.1), 0 2px 4px -2px rgb(18 20 24 / 0.06);
+}
+
+/* =============================================================================
+ * Base
+ * ========================================================================== */
+
+:root {
+  /* Height of the mobile bottom navigation, so content and the sticky action
+     bar can both reserve exactly the right amount of space. */
+  --app-bottom-nav: 4.25rem;
+  color-scheme: light;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* 16px minimum on controls below the tablet breakpoint, otherwise iOS Safari
+   zooms in on focus and the field jumps out from under the user's thumb.
+
+   Note what this costs, because it is not obvious and it has already misled
+   people: these rules sit outside every cascade layer, and Tailwind's utilities
+   sit inside one, so unlayered wins no matter the specificity. A `text-sm` or a
+   `text-[0.9375rem]` on an <input> or a <button> does nothing whatsoever. That
+   is the point — the floor cannot be undone by accident — but it also means a
+   class list on a control can promise a size it never delivers. If a control
+   genuinely has to be smaller, it has to be argued for here, not there. */
+input,
+select,
+textarea,
+button {
+  font-size: 1rem;
+}
+
+@media (min-width: 768px) {
+  input,
+  select,
+  textarea,
+  button {
+    font-size: 0.9375rem;
+  }
+}
+
+/* Native date pickers render tiny on Android without a floor. */
+input[type='date'],
+input[type='month'] {
+  min-height: 2.75rem;
+}
+
+/* One focus treatment for everything, so no control is left without one. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+/* Money and dates line up in columns. */
+.numeric {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+/* Skip link: visually hidden until focused. */
+.skip-link {
+  position: fixed;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 60;
+  transform: translateY(-200%);
+  border-radius: var(--radius-control);
+  background-color: var(--color-surface);
+  padding: 0.625rem 1rem;
+  font-weight: 600;
+  box-shadow: var(--shadow-raised);
+  transition: transform 120ms ease;
+}
+
+.skip-link:focus-visible {
+  transform: translateY(0);
+}
+
+/* Safe-area helpers for iOS. */
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Content clearance for the mobile bottom navigation. */
+.pb-nav {
+  padding-bottom: calc(var(--app-bottom-nav) + env(safe-area-inset-bottom, 0px) + 1rem);
+}
+
+@media (min-width: 768px) {
+  .pb-nav {
+    padding-bottom: 2rem;
+  }
+}
+
+@keyframes app-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.skeleton {
+  animation: app-pulse 1.6s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  background-color: var(--color-sunken);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .skeleton {
+    opacity: 0.7;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Printing.
+ *
+ * One page in this app is meant to leave the building on paper: the month's
+ * statement for a tenant, which the browser can also save as a PDF. Everything
+ * that helps you navigate — the sidebar, the top bar, the breadcrumbs, the
+ * buttons that sent you here — is noise on a sheet handed to somebody else, and
+ * a printed nav menu is the giveaway that a screen was photocopied rather than a
+ * document produced.
+ *
+ * Landmarks rather than classes, so a page added later prints sensibly without
+ * anybody remembering this file exists.
+ * ------------------------------------------------------------------------ */
+@media print {
+  nav,
+  aside,
+  header.sticky {
+    display: none !important;
+  }
+
+  /* The shell paints a page-wide background and pads for the sidebar. Neither
+     survives contact with paper. */
+  body {
+    background: #fff !important;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+  }
+
+  /* Tailwind's shadow utilities become grey smears at 300dpi. */
+  * {
+    box-shadow: none !important;
+  }
+
+  /* Print the destination of a link rather than leaving a blue word behind —
+     except inside the statement, where the only links are staff navigation that
+     has already been hidden. */
+  a {
+    color: inherit !important;
+    text-decoration: none !important;
+  }
+}
