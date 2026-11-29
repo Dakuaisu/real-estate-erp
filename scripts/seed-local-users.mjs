@@ -174,6 +174,6 @@ if (failed) {
   console.log(`\nSign in at http://localhost:3000 — password for all four is ${DEMO_PASSWORD}`);
   console.log(`  owner@demo.local       owner / admin`);
   console.log(`  accounts@demo.local    accountant, read-only`);
-  console.log(`  nikhil@demo.local      manager, Andheri Residency only`);
-  console.log(`  farah@demo.local       manager, BKC + Bhiwandi only`);
+  console.log(`  nikhil@demo.local      manager, Andheri Residency, Powai, Chembur, Borivali, Malad`);
+  console.log(`  farah@demo.local       manager, BKC, Bhiwandi, Lower Parel, Ghatkopar, Taloja`);
 }

@@ -25,12 +25,56 @@
 -- populated whenever that happens.
 -- =============================================================================
 
+-- -----------------------------------------------------------------------------
+-- The guard.
+--
+-- It used to ask only about properties and leases, which is the one question a
+-- BRAND-NEW PRODUCTION DATABASE answers exactly the same way a fresh local one
+-- does: no to both. So during the window between applying the migrations and
+-- entering the first real record — precisely the window a deployment is in —
+-- this file would have loaded demo tenants and payments into the client's
+-- production database without a word of objection, and the header three lines
+-- above would have been wrong.
+--
+-- There is no reliable way for SQL to tell hosted Supabase from the local Docker
+-- stack; they are the same stack. So the guard asks the widest form of the only
+-- question that can be answered: does ANYTHING exist here yet? On production the
+-- first action after the migrations is creating the owner's auth user and
+-- profile (README 2.4), so from that moment this file can never run. On a fresh
+-- `supabase db reset` every one of these is empty and the seed proceeds — note
+-- that `npm run seed:local` creates the staff accounts AFTER this runs, so
+-- auth.users is legitimately empty at this point.
+--
+-- Residual window: a database that has had its migrations applied and nothing
+-- else. If that worries you for a given deployment, delete this file on the
+-- branch you deploy — nothing outside local development references it except
+-- config.toml's [db.seed].
+-- -----------------------------------------------------------------------------
 do $$
+declare
+  v_found text;
 begin
-  if exists (select 1 from public.properties limit 1)
-     or exists (select 1 from public.leases limit 1) then
+  select t into v_found from (
+    -- The explicit ::text is not decoration: a bare literal is `unknown`, and
+    -- pinning the first branch fixes the column type for the whole UNION.
+    select 'properties'::text as t where exists (select 1 from public.properties limit 1)
+    union all
+    select 'leases'     where exists (select 1 from public.leases limit 1)
+    union all
+    select 'tenants'    where exists (select 1 from public.tenants limit 1)
+    union all
+    select 'units'      where exists (select 1 from public.units limit 1)
+    union all
+    select 'payments'   where exists (select 1 from public.payments limit 1)
+    union all
+    select 'profiles'   where exists (select 1 from public.profiles limit 1)
+    union all
+    select 'auth.users' where exists (select 1 from auth.users limit 1)
+  ) hits limit 1;
+
+  if v_found is not null then
     raise exception
-      'seed.sql refuses to run: this database already contains properties or leases. It is only for a fresh local database (supabase db reset).';
+      'seed.sql refuses to run: this database already contains rows in %. This file is demo data for a fresh LOCAL database only (supabase db reset) and must never be run against the hosted project.', v_found;
   end if;
 end $$;
 
@@ -78,37 +122,41 @@ insert into public.tenants (id, name, phone, email) values
 -- -----------------------------------------------------------------------------
 -- electricity_rate is set on three of the six, so the local database shows both
 -- a sub-metered lease and one where electricity is not billed at all.
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day, deposit, electricity_rate, escalation_terms) values
+insert into public.leases (id, unit_id, tenant_id, due_day, deposit, electricity_rate, escalation_terms) values
   ('40000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001',
-   '30000000-0000-4000-8000-000000000001',  32000, 5,  64000, 11.50, null),
+   '30000000-0000-4000-8000-000000000001', 5,  64000, 11.50, null),
   ('40000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000002',
-   '30000000-0000-4000-8000-000000000002',  28000, 5,  56000, 11.50, null),
+   '30000000-0000-4000-8000-000000000002', 5,  56000, 11.50, null),
   ('40000000-0000-4000-8000-000000000003', '20000000-0000-4000-8000-000000000003',
-   '30000000-0000-4000-8000-000000000003',  45000, 5,  90000, null, null),
+   '30000000-0000-4000-8000-000000000003', 5,  90000, null, null),
   ('40000000-0000-4000-8000-000000000004', '20000000-0000-4000-8000-000000000004',
-   '30000000-0000-4000-8000-000000000004', 120000, 5, 360000, 14.00,
+   '30000000-0000-4000-8000-000000000004', 5, 360000, 14.00,
    '{"notes": "10% every 3 years from the commencement date"}'::jsonb),
   ('40000000-0000-4000-8000-000000000005', '20000000-0000-4000-8000-000000000005',
-   '30000000-0000-4000-8000-000000000005',  85000, 5, 255000, null, null),
+   '30000000-0000-4000-8000-000000000005', 5, 255000, null, null),
   ('40000000-0000-4000-8000-000000000006', '20000000-0000-4000-8000-000000000006',
-   '30000000-0000-4000-8000-000000000006',  60000, 5, 120000, null, null);
+   '30000000-0000-4000-8000-000000000006', 5, 120000, null, null);
 
 
 -- -----------------------------------------------------------------------------
--- Rent periods, for the three (or two) whole months before this one — so every
+-- Rent reminders, for the three (or two) whole months before this one — so every
 -- due date is safely in the past whichever day of the month you run this.
 --
--- Amounts are snapshotted per period, exactly as the scheduled job does, so
--- editing a lease's rent later will not rewrite these.
+-- Reminders, not dues. Rakesh has ticked every month; Meera and Deepa have
+-- ticked their oldest month. Konkan owes only rent, with no money ledger lines.
 -- -----------------------------------------------------------------------------
-insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount)
+insert into public.rent_periods (lease_id, period_start, period_end, due_date, settled_at)
 select l.id,
        (date_trunc('month', current_date) - (m.n || ' months')::interval)::date,
        (date_trunc('month', current_date) - (m.n || ' months')::interval
          + interval '1 month' - interval '1 day')::date,
        (date_trunc('month', current_date) - (m.n || ' months')::interval
          + interval '4 days')::date,
-       l.rent_amount
+       case when l.id = '40000000-0000-4000-8000-000000000003'
+              or (l.id = '40000000-0000-4000-8000-000000000002' and m.n = 3)
+              or (l.id = '40000000-0000-4000-8000-000000000005' and m.n = 2)
+            then (date_trunc('month', current_date) - m.n * interval '1 month' + interval '6 days')
+                 at time zone 'Asia/Kolkata' end
 from public.leases l
 cross join generate_series(1, 3) as m(n)
 where m.n <= case
@@ -277,20 +325,10 @@ insert into public.lease_parties (lease_id, role, name, phone, id_proof_type) va
 -- what a historical import would look like.
 -- -----------------------------------------------------------------------------
 insert into public.payments (lease_id, amount, paid_date, mode) values
-  -- Meera: 84,000 due across three months, 40,000 received. FIFO covers the
-  -- oldest month in full and part of the next.
-  ('40000000-0000-4000-8000-000000000002', 40000, current_date - 25, 'UPI'),
-
-  -- Rakesh: fully up to date, so he must NOT appear on the follow-up list.
-  ('40000000-0000-4000-8000-000000000003', 90000, current_date - 40, 'Bank transfer'),
-  ('40000000-0000-4000-8000-000000000003', 45000, current_date - 9,  'Bank transfer'),
-
-  -- Sunrise Traders: 240,000 due, 100,000 received, and they have given a date.
-  ('40000000-0000-4000-8000-000000000004', 100000, current_date - 12, 'Cheque'),
-
-  -- Konkan Logistics: 120,000 due, 150,000 paid. The extra 30,000 is held as a
-  -- credit and will be consumed by the next period automatically.
-  ('40000000-0000-4000-8000-000000000006', 150000, current_date - 20, 'Bank transfer');
+  -- Meera has paid part of her electricity bill.
+  ('40000000-0000-4000-8000-000000000002', 2500, current_date - 25, 'UPI'),
+  -- Sunrise Traders has paid part of the electricity, CAM and parking balance.
+  ('40000000-0000-4000-8000-000000000004', 30000, current_date - 12, 'Cheque');
 
 
 -- -----------------------------------------------------------------------------
@@ -639,9 +677,11 @@ update _lease set pay_state = case ((n * 11) % 20)
   else 'current'
 end;
 
+-- l.rent survives in the CTE only to size the deposit. The lease itself does not
+-- record what rent is worth — that left the schema with 20260822000800.
 insert into public.leases
-  (id, unit_id, tenant_id, rent_amount, due_day, deposit, electricity_rate, start_date)
-select l.id, l.unit_id, l.tenant_id, l.rent, l.due_day,
+  (id, unit_id, tenant_id, due_day, deposit, electricity_rate, start_date)
+select l.id, l.unit_id, l.tenant_id, l.due_day,
        -- Two months for a home, three for anything commercial or industrial,
        -- which is the usual Indian split.
        (l.rent * case when l.ptype = 'residential' then 2 else 3 end)::numeric(14, 2),
@@ -705,18 +745,24 @@ update public.units set availability = 'reserved',
 
 
 -- -----------------------------------------------------------------------------
--- The ledger. Rent for every whole month the tenancy has run, capped at twelve
+-- Rent reminders for every whole month the tenancy has run, capped at twelve
 -- so a three-year agreement does not put 36 rows behind one lease page.
 -- -----------------------------------------------------------------------------
-insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind)
+insert into public.rent_periods (lease_id, period_start, period_end, due_date, settled_at)
 select l.id,
        (date_trunc('month', current_date) - (m.n || ' months')::interval)::date,
        (date_trunc('month', current_date) - (m.n || ' months')::interval
          + interval '1 month' - interval '1 day')::date,
        (date_trunc('month', current_date) - (m.n || ' months')::interval
          + ((l.due_day - 1) || ' days')::interval)::date,
-       l.rent,
-       'rent'
+        case when m.n > case l.pay_state
+                          when 'current' then 0
+                          when 'credit' then 0
+                          when 'overdue' then 3
+                          else 2
+                        end
+             then (date_trunc('month', current_date) - m.n * interval '1 month' + l.due_day * interval '1 day')
+                  at time zone 'Asia/Kolkata' end
 from _lease l
 cross join generate_series(1, 12) as m(n)
 where m.n <= least(l.months_in, 12);
@@ -746,27 +792,27 @@ where l.ptype = 'commercial' and (l.n % 3) = 0;
 
 insert into public.rent_dues
   (lease_id, period_start, period_end, due_date, amount, kind, label, lease_charge_id)
-select rd.lease_id, rd.period_start, rd.period_end, rd.due_date, lc.amount, 'charge', lc.name, lc.id
+select rp.lease_id, rp.period_start, rp.period_end, rp.due_date, lc.amount, 'charge', lc.name, lc.id
 from public.lease_charges lc
-join public.rent_dues rd on rd.lease_id = lc.lease_id and rd.kind = 'rent'
+join public.rent_periods rp on rp.lease_id = lc.lease_id
 where lc.lease_id in (select id from _lease)
-  and rd.period_start >= lc.start_month
+  and rp.period_start >= lc.start_month
 on conflict (lease_id, period_start, lease_charge_id) where lease_charge_id is not null
 do nothing;
 
 -- A handful of one-off charges, the kind that actually turn up: a repair, a
 -- society fee, a fit-out levy.
 insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind, label)
-select rd.lease_id, rd.period_start, rd.period_end, rd.due_date,
+select rp.lease_id, rp.period_start, rp.period_end, rp.due_date,
        (case (l.n % 3) when 0 then 4500 when 1 then 12000 else 7500 end)::numeric(14, 2),
        'charge',
        (case (l.n % 3) when 0 then 'Society transfer fee'
                        when 1 then 'Plumbing repair'
                        else 'Signage fee' end)
 from _lease l
-join public.rent_dues rd
-  on rd.lease_id = l.id and rd.kind = 'rent'
- and rd.period_start = (date_trunc('month', current_date) - interval '1 month')::date
+join public.rent_periods rp
+  on rp.lease_id = l.id
+ and rp.period_start = (date_trunc('month', current_date) - interval '1 month')::date
 where (l.n % 9) = 4;
 
 
@@ -838,30 +884,30 @@ where l.ptype <> 'residential' and (l.n % 3) = 0;
 
 
 -- -----------------------------------------------------------------------------
--- Payments, which is what decides who appears on the follow-up list.
---
--- Written against what each tenancy actually owes rather than as flat amounts,
--- so "up to date" really is up to date whatever the rent and however many months
--- have run — and so the arrears figures on screen are arithmetically true rather
--- than plausible-looking.
+-- Payments cover electricity and charges only. Rent follow-up is determined
+-- separately by the ticks above.
 -- -----------------------------------------------------------------------------
 create temporary table _owed as
-select l.n, l.id, l.pay_state, l.rent,
-       coalesce(sum(rd.amount), 0)::numeric(14, 2) as due
+select l.n, l.id, l.pay_state,
+       coalesce(sum(rd.amount), 0) as due,
+       coalesce(sum(rd.amount) filter (
+         where rd.period_start < date_trunc('month', current_date) - interval '2 months'), 0) as before_two,
+       coalesce(sum(rd.amount) filter (
+         where rd.period_start < date_trunc('month', current_date) - interval '3 months'), 0) as before_three
 from _lease l
 left join public.rent_dues rd on rd.lease_id = l.id
-group by l.n, l.id, l.pay_state, l.rent;
+group by l.n, l.id, l.pay_state;
 
 -- Up to date: the whole balance, in two instalments so the payment history is
 -- not a single line.
 insert into public.payments (lease_id, amount, paid_date, mode)
-select o.id, round(o.due * 0.6 / 100) * 100, current_date - 38,
+select o.id, round(o.due * 0.6, 2), current_date - 38,
        case (o.n % 3) when 0 then 'Bank transfer' when 1 then 'UPI' else 'Cheque' end
-from _owed o where o.pay_state in ('current', 'expected_future') and o.due > 0;
+from _owed o where o.pay_state in ('current', 'expected_future') and round(o.due * 0.6, 2) > 0;
 
 insert into public.payments (lease_id, amount, paid_date, mode)
-select o.id, o.due - round(o.due * 0.6 / 100) * 100, current_date - 6, 'UPI'
-from _owed o where o.pay_state in ('current', 'expected_future') and o.due > 0;
+select o.id, o.due - round(o.due * 0.6, 2), current_date - 6, 'UPI'
+from _owed o where o.pay_state in ('current', 'expected_future') and o.due > round(o.due * 0.6, 2);
 
 /*
  * Behind, but by a believable amount.
@@ -876,20 +922,20 @@ from _owed o where o.pay_state in ('current', 'expected_future') and o.due > 0;
  * what the follow-up list is for.
  */
 insert into public.payments (lease_id, amount, paid_date, mode)
-select o.id, o.due - (o.rent * 2), current_date - 24, 'UPI'
+select o.id, o.before_two, current_date - 24, 'UPI'
 from _owed o
 where o.pay_state in ('part', 'expected_today', 'expected_missed')
-  and o.due - (o.rent * 2) > 0;
+  and o.before_two > 0;
 
 insert into public.payments (lease_id, amount, paid_date, mode)
-select o.id, o.due - (o.rent * 3), current_date - 71,
+select o.id, o.before_three, current_date - 71,
        case (o.n % 3) when 0 then 'Cash' when 1 then 'Cheque' else 'UPI' end
 from _owed o
-where o.pay_state = 'overdue' and o.due - (o.rent * 3) > 0;
+where o.pay_state = 'overdue' and o.before_three > 0;
 
 -- Overpaid, carrying a credit forward.
 insert into public.payments (lease_id, amount, paid_date, mode)
-select o.id, o.due + 25000, current_date - 11, 'Bank transfer'
+select o.id, o.due + 2500, current_date - 11, 'Bank transfer'
 from _owed o where o.pay_state = 'credit' and o.due > 0;
 
 /*
@@ -958,8 +1004,8 @@ $demo$;
 --
 --   15 properties · 91 units · 78 tenants · 77 live agreements · 14 units empty
 --
---   Owner / Accountant   about 27 rows on Follow up today, roughly 40 lakh to
---                        collect, arrears running two to three months
+--   Owner / Accountant   Follow up today includes tenants with rent months
+--                        due, electricity and charges due, or both.
 --     the six named tenancies below are the ones built to demonstrate a
 --     specific state, and they sit among the rest rather than apart from it
 --
@@ -981,7 +1027,7 @@ $demo$;
 --                        40,000 ever received
 --   Sunrise Traders      expected today, part paid, CAM and parking on the bill
 --   Rakesh Patel         fully paid — correctly ABSENT from the follow-up list
---   Konkan Logistics     absent too, and his lease page shows a 30,000 credit
+--   Konkan Logistics     two rent months due; no electricity or charges owed
 --
 -- Worth knowing before a demo:
 --   * No documents are seeded. Every Drive link would be dead, which is worse

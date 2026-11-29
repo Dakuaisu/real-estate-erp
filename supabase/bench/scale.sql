@@ -4,38 +4,16 @@
 --
 --   npm run bench
 --
--- Run it against a THROWAWAY database. It inserts 700 properties, 1,000 leases,
--- 34,000 rent periods and 22,000 payments and does not clean up after itself;
--- the runner builds a scratch database for it and drops it again.
+-- The runner builds and drops a scratch database. This fixture inserts 700
+-- properties, 1,000 leases and 24,000 unpriced rent reminders (2,664 unticked),
+-- plus electricity, charges and their payments.
 --
 -- This exists because the app was once unusably slow at this size and nothing in
--- the test suite noticed — every assertion passed against a handful of rows. The
--- numbers to beat, measured on the migrations as they stand (owner_admin, best
--- of five, as a real `authenticated` session with RLS enforced):
---
---                          before 20260804000400   now
---     get_lease_balance            9.1 ms          2.4 ms
---     get_lease_page              30.4 ms          6.4 ms
---     get_tenant_directory        27.1 ms         17.2 ms
---     get_follow_up_today         74.8 ms         56.7 ms
---     get_unit_directory (one)     fast            fast
---     get_expiring_soon           ~15 ms          ~15 ms
---
--- Two rewrites got it here. 20260801000100 replaced per-row can_access_*() calls
--- with set membership, which took the three list screens from 18.9 s, 11.7 s and
--- 12.0 s to tens of milliseconds. 20260804000400 then stopped a portfolio-wide
--- reader building those sets at all — for an owner or an accountant the answer
--- is always yes, and the id-set SubPlan is now reported as "never executed".
---
--- If any of these creeps back into hundreds of milliseconds, a policy or a query
--- has gone back to being evaluated per row — start there.
---
--- The property_manager's visible-row counts at this scale, which must not move
--- when a policy is touched (03_manager_scope_test.sql asserts the same thing at
--- fixture scale):
---
---     properties 40 · units 80 · leases 80 · payments 1584 · rent_dues 2712
---     follow-up rows 80
+-- the test suite noticed. Timings below run as `authenticated` with RLS on.
+-- The manager must see 40 properties, 80 leases and 1,920 reminders.
+-- Local Postgres 17, 29 Nov 2026 (first/warm follow-up): 17.0/15.0 ms owner,
+-- 8.0/7.7 ms manager, returning 399/31 rows. Counting reminders took 1.4/2.5 ms;
+-- the one-property unit directory took 2.3/3.2 ms. Timings are reference points.
 -- =============================================================================
 \timing off
 set client_min_messages to warning;
@@ -64,24 +42,24 @@ select ('c0000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid,
        'Tenant ' || g, '+9190' || lpad(g::text, 8, '0')
 from generate_series(1, 1000) g;
 
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day, status, start_date, electricity_rate)
+insert into public.leases (id, unit_id, tenant_id, due_day, status, start_date, electricity_rate)
 select ('d0000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid,
        ('b0000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid,
        ('c0000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid,
-       20000 + (g % 40) * 1000,
        (g % 28) + 1,
        case when g % 11 = 0 then 'ended' else 'active' end::lease_status,
        date '2024-06-01',
        case when g % 3 = 0 then 11.5 else null end
 from generate_series(1, 1000) g;
 
--- 24 months of rent for every lease: 24,000 rows.
-insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind)
+-- 24 reminders per lease. Leave eight unticked on a third of the leases.
+insert into public.rent_periods (lease_id, period_start, period_end, due_date, settled_at)
 select l.id,
        (date '2024-07-01' + (m || ' months')::interval)::date,
        (date '2024-07-01' + (m || ' months')::interval + interval '1 month' - interval '1 day')::date,
        (date '2024-07-01' + (m || ' months')::interval + ((least(l.due_day, 28) - 1) || ' days')::interval)::date,
-       l.rent_amount, 'rent'
+       case when m < 16 or right(l.id::text, 12)::int % 3 <> 0
+            then (date '2024-07-28' + m * interval '1 month') at time zone 'Asia/Kolkata' end
 from public.leases l cross join generate_series(0, 23) m;
 
 -- Electricity on a third of them, 12 months each.
@@ -109,11 +87,11 @@ select lc.lease_id,
        lc.amount, 'charge', lc.name, lc.id
 from public.lease_charges lc cross join generate_series(0, 23) m;
 
--- Payments: most leases mostly paid, a slice in arrears.
+-- Pay the non-rent bills, except the last few months on a slice of leases.
 insert into public.payments (lease_id, amount, paid_date, mode)
-select l.id, l.rent_amount, (date '2024-07-05' + (m || ' months')::interval)::date, 'UPI'
-from public.leases l cross join generate_series(0, 21) m
-where (l.id::text ~ '[0-8]$');
+select rd.lease_id, rd.amount, rd.due_date, 'UPI'
+from public.rent_dues rd
+where rd.amount > 0 and (rd.period_start < '2026-04-01' or rd.lease_id::text !~ '[0369]$');
 
 insert into public.property_assignments (user_id, property_id)
 select '33333333-3333-3333-3333-333333333333',
@@ -127,6 +105,8 @@ analyze;
 select 'properties' t, count(*) from public.properties
 union all select 'units', count(*) from public.units
 union all select 'leases', count(*) from public.leases
+union all select 'rent_periods', count(*) from public.rent_periods
+union all select 'unticked reminders', count(*) from public.rent_periods where settled_at is null
 union all select 'rent_dues', count(*) from public.rent_dues
 union all select 'payments', count(*) from public.payments
 union all select 'electricity_readings', count(*) from public.electricity_readings;
@@ -138,12 +118,14 @@ set role authenticated;
 \echo '### OWNER — the whole portfolio ###'
 select set_config('request.jwt.claim.sub','11111111-1111-1111-1111-111111111111', false);
 \echo '-- follow up today (twice: the second is the warm number) --'
-select count(*) from public.get_follow_up_today();
-select count(*) from public.get_follow_up_today();
+select count(*) from public.get_follow_up_today('2026-07-01');
+select count(*) from public.get_follow_up_today('2026-07-01');
+\echo '-- visible reminders --'
+select count(*) from public.rent_periods;
 \echo '-- tenant directory --'
 select count(*) from public.get_tenant_directory();
-\echo '-- unit directory --'
-select count(*) from public.get_unit_directory();
+\echo '-- unit directory (one property) --'
+select count(*) from public.get_unit_directory('a0000000-0000-4000-8000-000000000001');
 \echo '-- coming up --'
 select count(*) from public.get_expiring_soon(60);
 \echo '-- one lease page (replaces nine round trips) --'
@@ -155,10 +137,15 @@ select count(*) from public.properties;
 \echo ''
 \echo '### MANAGER — 40 of 700 properties ###'
 select set_config('request.jwt.claim.sub','33333333-3333-3333-3333-333333333333', false);
-select count(*) from public.get_follow_up_today();
+\echo '-- follow up today (twice) --'
+select count(*) from public.get_follow_up_today('2026-07-01');
+select count(*) from public.get_follow_up_today('2026-07-01');
+\echo '-- visible reminders --'
+select count(*) from public.rent_periods;
+\echo '-- tenant directory --'
 select count(*) from public.get_tenant_directory();
-select count(*) from public.get_unit_directory();
-select count(*) from public.leases;
+\echo '-- unit directory (one property) --'
+select count(*) from public.get_unit_directory('a0000000-0000-4000-8000-000000000001');
 
 \echo ''
 \echo '### RESPONSE SIZE — what actually crosses the network ###'
@@ -178,7 +165,7 @@ select 'get_tenant_page',
        pg_size_pretty(length(public.get_tenant_page('c0000000-0000-4000-8000-000000000001')::text)::bigint)
 union all
 select 'get_follow_up_today (whole portfolio)',
-       pg_size_pretty(length((select jsonb_agg(to_jsonb(f)) from public.get_follow_up_today() f)::text)::bigint)
+       pg_size_pretty(length((select jsonb_agg(to_jsonb(f)) from public.get_follow_up_today('2026-07-01') f)::text)::bigint)
 union all
 select 'get_tenant_directory',
        pg_size_pretty(length((select jsonb_agg(to_jsonb(d)) from public.get_tenant_directory() d)::text)::bigint)
@@ -189,6 +176,7 @@ select 'get_unit_directory (one property)',
 
 \echo ''
 \echo '### scope is still correct (must be 80 / 40, not 1000 / 700) ###'
+select set_config('request.jwt.claim.sub','33333333-3333-3333-3333-333333333333', false);
 select count(*) as leases_visible from public.leases;
 select count(*) as properties_visible from public.properties;
 reset role;
