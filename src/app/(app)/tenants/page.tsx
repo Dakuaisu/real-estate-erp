@@ -25,6 +25,7 @@ import { formatIndianPhone } from '@/lib/phone';
 import { LIST_LIMIT, isTruncated, keys } from '@/lib/query';
 import { rpc } from '@/lib/rpc';
 import type { TenantDirectoryRow } from '@/lib/types';
+import { rentDueLabel } from '@/lib/rent';
 
 /**
  * Tenant list.
@@ -146,7 +147,7 @@ export default function TenantsPage() {
     const digits = q.replace(/\D/g, '');
 
     return rows.filter((row) => {
-      if (owingOnly && Number(row.total_outstanding) <= 0) return false;
+      if (owingOnly && !(row.unpaid_rent_count > 0)) return false;
       if (propertyId !== 'all' && !row.property_ids.includes(propertyId)) return false;
       if (!q) return true;
 
@@ -160,7 +161,7 @@ export default function TenantsPage() {
     });
   }, [rows, query, propertyId, owingOnly]);
 
-  const owingCount = rows.filter((r) => Number(r.total_outstanding) > 0).length;
+  const owingCount = rows.filter((r) => r.unpaid_rent_count > 0).length;
   const isFiltered = query !== '' || propertyId !== 'all' || owingOnly;
 
   /*
@@ -191,9 +192,16 @@ export default function TenantsPage() {
            * has just said it could not find out, and "you have no tenants" is
            * exactly the wrong thing to tell somebody whose list failed to load.
            */
+          /*
+            "you have access to" overstated it the moment tenants_select went
+            portfolio-wide (20260810000100). Everyone sees every tenant now; what
+            differs between staff is the agreements, balances and documents
+            behind each one. On a screen that also shows money, the weaker claim
+            is the honest one.
+          */
           isPending || error
-            ? 'The tenants you have access to.'
-            : `${rows.length} ${rows.length === 1 ? 'tenant' : 'tenants'} you have access to.`
+            ? 'Everyone in the portfolio.'
+            : `${rows.length} ${rows.length === 1 ? 'tenant' : 'tenants'} in the portfolio.`
         }
         actions={canManage ? <ButtonLink href="/tenants/new">Add tenant</ButtonLink> : undefined}
       />
@@ -263,7 +271,10 @@ export default function TenantsPage() {
         >
           {isFiltered
             ? 'Nothing matches those filters. Try a different name, or clear them.'
-            : 'Tenants appear here once they have been added and given a lease.'}
+            : /* Not "once they have been added and given a lease" — a tenant
+                 appears the moment they are added, lease or not, and has done
+                 since 20260810000100. */
+              'Tenants appear here as soon as they are added.'}
         </EmptyState>
       ) : (
         <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -278,14 +289,45 @@ export default function TenantsPage() {
 
 function TenantCard({ tenant }: { tenant: TenantDirectoryRow }) {
   const outstanding = Number(tenant.total_outstanding);
+  const rentDue = rentDueLabel(tenant.unpaid_rent_count);
+  const hidden = tenant.hidden_lease_count;
+
   // One property reads as a place; several read as a count, because three
   // building names in a card this size is just noise.
-  const where =
+  const visibleWhere =
     tenant.property_names.length === 0
       ? null
       : tenant.property_names.length === 1
         ? [tenant.unit_labels[0], tenant.property_names[0]].filter(Boolean).join(' · ')
         : `${tenant.property_names.length} properties`;
+
+  /*
+   * Everything on this row except the name and number is RLS-scoped, so a
+   * tenant whose agreements are all on another manager's property arrives with
+   * empty arrays and a zero balance — byte-identical to a tenant nobody has
+   * placed yet. Drawing that as "No lease yet" with a Settled badge asserts two
+   * things that are false, on the screen the office uses to decide who to chase.
+   * hidden_lease_count is what tells the two apart (ASSUMPTIONS 6.11, 2.8).
+   *
+   * The mixed case is the one to keep in mind: a tenant with one agreement here
+   * and one elsewhere has a real balance AND a short one. It gets the figure,
+   * because a manager can act on their own arrears, plus a note that it is not
+   * the whole story.
+   */
+  const elsewhere = hidden === 0 ? null : hidden === 1 ? '1 elsewhere' : `${hidden} elsewhere`;
+
+  const where = visibleWhere
+    ? elsewhere
+      ? `${visibleWhere} · +${elsewhere}`
+      : visibleWhere
+    : elsewhere
+      ? hidden === 1
+        ? 'On a property you do not manage'
+        : `On ${hidden} properties you do not manage`
+      : 'No lease yet';
+
+  const partialNote =
+    hidden > 0 ? 'Only what they owe on your properties — they hold other agreements you cannot see.' : undefined;
 
   return (
     <Card as="li" className="transition-colors hover:border-line-strong">
@@ -298,19 +340,29 @@ function TenantCard({ tenant }: { tenant: TenantDirectoryRow }) {
             </p>
           </div>
           {outstanding > 0 ? (
-            <span className="numeric shrink-0 text-sm font-semibold text-critical">
+            <span
+              className="numeric shrink-0 text-sm font-semibold text-critical"
+              title={partialNote ?? 'Electricity and charges'}
+            >
               {formatMoney(outstanding)}
+              {hidden > 0 ? '+' : ''}
+            </span>
+          ) : hidden > 0 && !rentDue ? (
+            // Not "nothing to show" — an absent figure reads as settled, and
+            // this tenant's balance is simply not ours to state.
+            <span className="shrink-0 text-sm text-ink-subtle" title={partialNote}>
+              Not shown
             </span>
           ) : null}
         </div>
 
         <div className="mt-2 flex items-center justify-between gap-3">
-          <p className="min-w-0 truncate text-sm text-ink-subtle">
-            {where ?? 'No lease yet'}
-          </p>
-          {outstanding > 0 ? (
-            <Badge tone="overdue">Rent due</Badge>
-          ) : tenant.active_lease_count > 0 ? (
+          <p className="min-w-0 truncate text-sm text-ink-subtle">{where}</p>
+          {rentDue ? (
+            <span title={partialNote}><Badge tone="overdue">{rentDue}</Badge></span>
+          ) : outstanding > 0 ? (
+            <Badge tone="overdue">Electricity or charges due</Badge>
+          ) : hidden > 0 ? null : tenant.active_lease_count > 0 ? (
             <Badge tone="paid">Settled</Badge>
           ) : null}
         </div>

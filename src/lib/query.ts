@@ -46,6 +46,12 @@ export const keys = {
   leasesAll: ['lease'] as const,
   lease: (id: string) => ['lease', id] as const,
   leasePage: (id: string) => ['lease', id, 'page'] as const,
+  /*
+   * Hangs off the lease prefix on purpose, so anything that already invalidates
+   * `keys.lease(id)` — renewing, ending, correcting the tenant — refreshes the
+   * rent months too, exactly as the note at the top of this file describes.
+   */
+  rentPeriods: (id: string) => ['lease', id, 'rent-periods'] as const,
 
   staff: ['staff'] as const,
   documents: (entityType: string, entityId: string) =>

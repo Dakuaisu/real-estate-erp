@@ -133,8 +133,8 @@ begin
   values (p_label || ' Tenant', '+9190' || lpad(v_n::text, 8, '0'))
   returning id into v_tenant;
 
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values (v_unit, v_tenant, p_rent, p_due_day)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values (v_unit, v_tenant, p_due_day)
   returning id into v_lease;
 
   return v_lease;
@@ -160,6 +160,34 @@ begin
   values (p_lease, v_start, v_end,
           (v_start + (least(p_due_day, extract(day from v_end)::int) - 1))::date,
           p_amount)
+  returning id into v_id;
+  return v_id;
+end;
+$$;
+
+-- One rent_periods REMINDER covering the whole calendar month containing
+-- p_month. The counterpart to _mk_due, and the one to reach for whenever a
+-- fixture needs "this lease has already been billed for that month": since
+-- 20260822000500 generation writes here, and lease_billing_anchor /
+-- lease_predecessor_floor read here. A fixture that seeds rent_dues instead
+-- leaves the anchor null, and catch-up quietly re-raises months the lease was
+-- loaded with.
+create or replace function public._mk_period(
+  p_lease   uuid,
+  p_month   date,
+  p_due_day int default 5
+)
+returns uuid
+language plpgsql
+as $$
+declare
+  v_start date := date_trunc('month', p_month)::date;
+  v_end   date := (date_trunc('month', p_month) + interval '1 month' - interval '1 day')::date;
+  v_id    uuid;
+begin
+  insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+  values (p_lease, v_start, v_end,
+          (v_start + (least(p_due_day, extract(day from v_end)::int) - 1))::date)
   returning id into v_id;
   return v_id;
 end;

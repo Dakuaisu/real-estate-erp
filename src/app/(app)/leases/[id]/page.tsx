@@ -10,6 +10,7 @@ import {
   useIsOwnerAdmin,
 } from '@/components/AppShell';
 import { BalanceBreakdown } from '@/components/BalanceBreakdown';
+import { RentRemindersPanel, useRentPeriods } from '@/components/RentRemindersPanel';
 import { LeaseChargesPanel } from '@/components/LeaseChargesPanel';
 import { LeaseDepositPanel } from '@/components/LeaseDepositPanel';
 import { LeaseHistoryPanel } from '@/components/LeaseHistoryPanel';
@@ -44,11 +45,11 @@ import {
   formatMoney,
   formatPeriod,
   ordinal,
-  parsePositiveMoney,
   todayISO,
 } from '@/lib/format';
 import { friendlyDbError } from '@/lib/errors';
 import { keys } from '@/lib/query';
+import { rentDueLabel, unpaidRentMonthsOf } from '@/lib/rent';
 import { rpc } from '@/lib/rpc';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -81,7 +82,6 @@ import {
 
 type LeaseDetail = {
   id: string;
-  rent_amount: number;
   due_day: number;
   deposit: number | null;
   escalation_terms: { notes?: string } | null;
@@ -144,6 +144,7 @@ export default function LeaseDetailPage() {
   const canRecordReadings = useCanRecordReadings();
 
   const queryClient = useQueryClient();
+  const { data: rentPeriods } = useRentPeriods(leaseId);
 
   const { data, error, isPending, refetch } = useQuery({
     queryKey: keys.leasePage(leaseId),
@@ -252,7 +253,10 @@ export default function LeaseDetailPage() {
   const tenantName = lease.tenants?.name ?? 'Tenant';
   const propertyName = lease.units?.properties?.name ?? 'Property';
   const outstanding = Number(balance?.total_outstanding ?? 0);
-  const owes = outstanding > 0;
+  const unpaidRentMonths = unpaidRentMonthsOf(rentPeriods);
+  const rentDue = rentDueLabel(unpaidRentMonths.length);
+  const owesBills = outstanding > 0;
+  const owes = owesBills || Boolean(rentDue);
 
   const reminder = lease.tenants
     ? {
@@ -261,6 +265,9 @@ export default function LeaseDetailPage() {
         propertyName,
         unitLabel: lease.units?.label,
         totalOutstanding: outstanding,
+        // Named, never priced. A reminder that quotes only the utilities total
+        // to a tenant three months behind on rent is one they can screenshot.
+        unpaidRentMonths,
         oldestUnpaidDueDate: balance?.oldest_unpaid_due_date ?? null,
         expectedPaymentDate: lease.expected_payment_date,
       }
@@ -302,30 +309,23 @@ export default function LeaseDetailPage() {
           <Card className="p-5 md:p-6">
             <div className="flex flex-wrap items-start justify-between gap-x-8 gap-y-4">
               <StatBlock
-                label={owes ? 'Amount due now' : 'Balance'}
-                value={owes ? formatMoney(outstanding) : 'Nothing due'}
-                tone={owes ? 'overdue' : 'paid'}
+                label={owesBills || !rentDue ? 'Electricity and charges' : 'Rent'}
+                value={owesBills ? formatMoney(outstanding) : rentDue ?? 'No bills due'}
+                tone={owes ? 'overdue' : 'neutral'}
                 hint={
-                  owes && lease.expected_payment_date ? (
-                    <span className="numeric">
-                      Expected by {formatDate(lease.expected_payment_date)}
-                    </span>
-                  ) : !owes && balance && balance.credit > 0 ? (
-                    <span>
-                      {formatMoney(balance.credit)} paid in advance — used against next month
-                      automatically.
-                    </span>
-                  ) : undefined
+                  <>
+                    {owesBills && rentDue ? <p className="font-medium text-critical">{rentDue}</p> : null}
+                    {owes && lease.expected_payment_date ? (
+                      <p className="numeric">Expected by {formatDate(lease.expected_payment_date)}</p>
+                    ) : null}
+                    {balance && Number(balance.credit) > 0 ? (
+                      <p>{formatMoney(balance.credit)} credit toward future electricity and charges.</p>
+                    ) : null}
+                  </>
                 }
               />
 
               <dl className="grid grid-cols-2 gap-x-8 gap-y-3 text-sm sm:flex sm:gap-8">
-                <div>
-                  <dt className="text-ink-muted">Monthly rent</dt>
-                  <dd className="numeric mt-0.5 font-semibold text-ink">
-                    {formatMoney(lease.rent_amount)}
-                  </dd>
-                </div>
                 <div>
                   <dt className="text-ink-muted">Rent due on</dt>
                   <dd className="mt-0.5 font-semibold text-ink">{ordinal(lease.due_day)}</dd>
@@ -353,8 +353,8 @@ export default function LeaseDetailPage() {
           </Card>
 
           <Panel
-            title="Rent, month by month"
-            description="Oldest first. Payments are applied to the oldest unpaid month before the next one."
+            title="Electricity and charges ledger"
+            description="Payments are applied to the oldest unpaid bills first. Rent receipts are tracked separately."
             padded={false}
           >
             {balance ? (
@@ -374,6 +374,16 @@ export default function LeaseDetailPage() {
             isOwnerAdmin={isOwnerAdmin}
             onChanged={load}
           />
+
+          {/*
+            Rent sits above electricity and the charges, because it is the thing
+            the office is chasing and the only one on this screen with no figure
+            against it. canTick follows canLogPayments: saying the rent arrived
+            is the same act as logging a payment, and the same people do it.
+          */}
+          <div id="rent-reminders" className="scroll-mt-20">
+            <RentRemindersPanel leaseId={leaseId} canTick={canLogPayments} isOwner={isOwnerAdmin} />
+          </div>
 
           <ElectricityPanel
             leaseId={leaseId}
@@ -489,7 +499,6 @@ export default function LeaseDetailPage() {
                   ),
                 },
                 { label: 'Unit', value: lease.units?.label ?? '—' },
-                { label: 'Monthly rent', value: formatMoney(lease.rent_amount) },
                 { label: 'Rent due on', value: `${ordinal(lease.due_day)} of the month` },
                 {
                   label: 'Electricity',
@@ -818,7 +827,6 @@ function LeaseTools({
   const [open, setOpen] = useState(false);
   const [openBackfill, setOpenBackfill] = useState(false);
   const [month, setMonth] = useState('');
-  const [amount, setAmount] = useState(String(lease.rent_amount));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -842,21 +850,17 @@ function LeaseTools({
     const periodEnd = `${year}-${pad(monthIndex)}-${pad(lastDay)}`;
     const dueDate = `${year}-${pad(monthIndex)}-${pad(dueDay)}`;
 
-    // Number('50,000') is NaN, which reaches the database as null and comes back
-    // as a not-null violation quoted at the user. See parseMoney.
-    const value = parsePositiveMoney(amount);
-    if (value == null) {
-      setError('Enter the rent for that month as a number.');
-      return;
-    }
-
+    /*
+     * A reminder, not a due. This tool exists so an owner can record months that
+     * predate go-live, and those months now carry no figure — the row simply
+     * says "this month was owed" and waits to be ticked.
+     */
     setBusy(true);
-    const { error: insertError } = await createClient().from('rent_dues').insert({
+    const { error: insertError } = await createClient().from('rent_periods').insert({
       lease_id: lease.id,
       period_start: periodStart,
       period_end: periodEnd,
       due_date: dueDate,
-      amount: value,
     });
 
     setBusy(false);
@@ -870,17 +874,6 @@ function LeaseTools({
   }
 
   async function setStatus(status: 'active' | 'ended') {
-    /*
-     * Ending only — Reopen puts it back, and confirming both directions would
-     * teach people to dismiss the dialog unread.
-     *
-     * Reversible is not the same as harmless. Ending a lease stops next month's
-     * rent being raised against it and frees the unit to take another
-     * agreement, and this is a full-width danger button under a disclosure whose
-     * other control is "Add an earlier rent period" — nothing on it says which
-     * tenant it belongs to. Naming them is what makes an ended lease a decision
-     * rather than something noticed a month later, when the rent did not appear.
-     */
     /*
      * Ending records WHEN, not just that.
      *
@@ -907,9 +900,13 @@ function LeaseTools({
           : today;
 
       const confirmed = window.confirm(
-        `Mark ${lease.tenants?.name ?? 'this tenant'}'s lease on ${lease.units?.label ?? 'this unit'} as ended on ${formatDate(endDate)}? No further rent will be raised against it. You can reopen it here afterwards, or correct the date on Edit.`,
+        `Mark ${lease.tenants?.name ?? 'this tenant'}'s lease on ${lease.units?.label ?? 'this unit'} as ended on ${formatDate(endDate)}? No further rent will be raised against it. This records the actual end date; reopening does not restore the previous agreed date.`,
       );
       if (!confirmed) return;
+    } else if (!window.confirm(
+      'Reopen this lease? This clears its recorded end date. If it has a fixed term, re-enter the agreed date in Edit lease → Term → Ends on so its expiry appears in Coming up.',
+    )) {
+      return;
     }
 
     setError(null);
@@ -974,17 +971,9 @@ function LeaseTools({
                   required
                 />
               </Field>
-              <Field label="Rent for that month" required>
-                <TextInput
-                  inputMode="decimal"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  required
-                />
-              </Field>
               {month ? (
                 <p className="text-sm text-ink-muted">
-                  Adds rent for {formatPeriod(`${month}-01`)}, due on the {ordinal(lease.due_day)}.
+                  Marks rent for {formatPeriod(`${month}-01`)} as owed, due on the {ordinal(lease.due_day)}.
                 </p>
               ) : null}
               <div className="flex gap-2">

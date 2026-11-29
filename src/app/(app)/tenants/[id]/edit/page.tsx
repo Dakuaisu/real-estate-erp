@@ -3,6 +3,7 @@
 import { useParams, useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { useIsOwnerAdmin, useUserId } from '@/components/AppShell';
 import { SkeletonForm } from '@/components/skeletons';
 import {
   Button,
@@ -44,6 +45,8 @@ export default function EditTenantPage() {
   const router = useRouter();
   const tenantId = params.id;
   const queryClient = useQueryClient();
+  const isOwnerAdmin = useIsOwnerAdmin();
+  const userId = useUserId();
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,6 +73,23 @@ export default function EditTenantPage() {
   });
 
   const tenant = data?.tenant ?? null;
+
+  /*
+   * The same predicate the tenant page derives, for the same reason and from the
+   * same payload — mirroring my_tenant_ids() branch for branch. Until
+   * 20260810000100 the `!tenant` branch below caught the foreign-tenant case,
+   * because get_tenant_page returned null for a tenant the caller could not see.
+   * It now returns the row for every tenant in the portfolio, so that branch
+   * stops firing and a fully populated, fully editable-looking form would render
+   * over a record the database will refuse to save.
+   */
+  const visibleLeaseCount = data?.leases?.length ?? 0;
+  const hiddenLeases = data?.hidden_lease_count ?? 0;
+  const canEdit =
+    isOwnerAdmin ||
+    (tenant != null && tenant.created_by === userId) ||
+    visibleLeaseCount > 0 ||
+    visibleLeaseCount + hiddenLeases === 0;
 
   /*
    * Only when there is nothing to show. This screen refetches on window focus,
@@ -103,10 +123,13 @@ export default function EditTenantPage() {
 
   /*
    * A separate branch from the skeleton, unlike properties/[id]/edit, because
-   * get_tenant_page ANSWERS null for a tenant that is not visible rather than
+   * get_tenant_page ANSWERS null for a tenant that does not exist rather than
    * failing. Folding the two together would leave a skeleton spinning for ever
-   * on a link to somebody else's tenant. Same wording as the tenant page: not
-   * found and not yours are deliberately indistinguishable.
+   * on a link to a deleted tenant.
+   *
+   * It no longer doubles as the not-yours branch — since 20260810000100 every
+   * tenant in the portfolio comes back — so that case is handled separately
+   * below and, unlike this one, can say plainly what is wrong.
    */
   if (!tenant) {
     return (
@@ -116,8 +139,31 @@ export default function EditTenantPage() {
           breadcrumbs={[{ label: 'Tenants', href: '/tenants' }, { label: 'Not found' }]}
           backHref="/tenants"
         />
-        <EmptyState title="Not available">
-          This tenant either does not exist or is not one of yours.
+        <EmptyState title="Not available">This tenant does not exist.</EmptyState>
+      </div>
+    );
+  }
+
+  /*
+   * Visible, but not this user's to change. Refused before the form is drawn
+   * rather than after it is filled in — the save would be rejected by
+   * tenants_update, and a rejected UPDATE is zero rows, not an error.
+   */
+  if (!canEdit) {
+    return (
+      <div className="max-w-2xl">
+        <PageHeader
+          title={tenant.name}
+          breadcrumbs={[
+            { label: 'Tenants', href: '/tenants' },
+            { label: tenant.name, href: `/tenants/${tenantId}` },
+            { label: 'Edit' },
+          ]}
+          backHref={`/tenants/${tenantId}`}
+        />
+        <EmptyState title="You cannot edit this tenant">
+          Their record belongs to the manager of the properties they lease. You can still give
+          them a unit on one of yours, and their details become editable once you do.
         </EmptyState>
       </div>
     );
@@ -157,14 +203,34 @@ export default function EditTenantPage() {
       return;
     }
 
-    const { error: updateError } = await createClient()
+    /*
+     * `.select().maybeSingle()` is load-bearing, not decoration.
+     *
+     * A row the tenants_update USING clause filters out is not an error — it is
+     * zero rows affected, and PostgREST reports that as a plain success. This
+     * handler read only `error`, so a refused save set no message, invalidated
+     * the cache and navigated back to the record showing the old value, with
+     * nothing anywhere to say the change had not been made. It mattered little
+     * while every visible tenant was also editable; since 20260810000100 every
+     * manager can reach every tenant's /edit URL by typing it, and tenants_update
+     * is still `created_by = auth.uid() or can_access_tenant(id)`.
+     */
+    const { data: saved, error: updateError } = await createClient()
       .from('tenants')
       .update({ name, phone, email: email || null })
-      .eq('id', tenantId);
+      .eq('id', tenantId)
+      .select('id')
+      .maybeSingle();
 
     setBusy(false);
     if (updateError) {
       setError(friendlyDbError(updateError.message));
+      return;
+    }
+    if (!saved) {
+      setError(
+        'Those details were not saved — this tenant is not one you manage. Ask the owner, or the manager of the property they lease.',
+      );
       return;
     }
 

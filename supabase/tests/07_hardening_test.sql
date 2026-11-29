@@ -36,24 +36,46 @@ insert into public.units (id, property_id, label) values
   ('bbbbbbbb-0000-0000-0000-0000000000c9', 'aaaaaaaa-0000-0000-0000-0000000000c1', 'Store room'),
   ('bbbbbbbb-0000-0000-0000-0000000000c8', 'aaaaaaaa-0000-0000-0000-0000000000c1', 'Store room 2'),
   ('bbbbbbbb-0000-0000-0000-0000000000c7', 'aaaaaaaa-0000-0000-0000-0000000000c1', 'Store room 3'),
-  ('bbbbbbbb-0000-0000-0000-0000000000c2', 'aaaaaaaa-0000-0000-0000-0000000000c2', 'Shop 9');
+  -- Its own unit for the cross-property attach below. Sharing c9 with the
+  -- first-lease control underneath would trip leases_one_active_per_unit, and
+  -- the suite would fail on a unique violation rather than on what it tests.
+  ('bbbbbbbb-0000-0000-0000-0000000000c6', 'aaaaaaaa-0000-0000-0000-0000000000c1', 'Store room 4'),
+  ('bbbbbbbb-0000-0000-0000-0000000000c2', 'aaaaaaaa-0000-0000-0000-0000000000c2', 'Shop 9'),
+  -- On the OTHER property, to hold the untouched control tenant's agreement.
+  ('bbbbbbbb-0000-0000-0000-0000000000c5', 'aaaaaaaa-0000-0000-0000-0000000000c2', 'Shop 10');
 
 -- Reachable by the manager (leases in their building) but entered by the office.
 insert into public.tenants (id, name, phone, created_by) values
   ('cccccccc-0000-0000-0000-0000000000c1', 'Reachable Tenant', '+919990000101',
    '11111111-1111-1111-1111-111111111111'),
--- Leases somebody else's building. Must stay invisible.
+-- Leases somebody else's building. Visible since 20260810000100, but only the
+-- row — and this one gets attached to a unit of pm1's below, which is now legal.
   ('cccccccc-0000-0000-0000-0000000000c2', 'Other Tenant', '+919990000102',
+   '11111111-1111-1111-1111-111111111111'),
+-- Also leases somebody else's building, and is NEVER attached to anything of
+-- pm1's. That is the whole job: it is the standing control that seeing a tenant
+-- does not reach their documents. Asserting this against c2 would stop proving
+-- anything the moment c2 is attached, because attaching legitimately grants
+-- access — so the control needs a tenant nobody ever touches.
+  ('cccccccc-0000-0000-0000-0000000000c3', 'Untouched Tenant', '+919990000104',
    '11111111-1111-1111-1111-111111111111');
 
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day, start_date, status) values
+insert into public.leases (id, unit_id, tenant_id, due_day, start_date, status) values
   ('dddddddd-0000-0000-0000-0000000000c1', 'bbbbbbbb-0000-0000-0000-0000000000c1',
-   'cccccccc-0000-0000-0000-0000000000c1', 20000, 5, '2026-01-01', 'active'),
+   'cccccccc-0000-0000-0000-0000000000c1', 5, '2026-01-01', 'active'),
   ('dddddddd-0000-0000-0000-0000000000c2', 'bbbbbbbb-0000-0000-0000-0000000000c2',
-   'cccccccc-0000-0000-0000-0000000000c2', 90000, 5, '2026-01-01', 'active');
+   'cccccccc-0000-0000-0000-0000000000c2', 5, '2026-01-01', 'active'),
+  -- The control tenant must actually LEASE somewhere else. Without this they
+  -- fall into my_tenant_ids()'s "nobody's tenant yet" branch, which legitimately
+  -- hands their documents to every manager — and the control below would fail
+  -- for a reason that has nothing to do with what it is guarding.
+  ('dddddddd-0000-0000-0000-0000000000c3', 'bbbbbbbb-0000-0000-0000-0000000000c5',
+   'cccccccc-0000-0000-0000-0000000000c3', 5, '2026-01-01', 'active');
 
 insert into public.documents (entity_type, entity_id, drive_file_id, file_name, uploaded_by)
 values ('tenant', 'cccccccc-0000-0000-0000-0000000000c2', 'drive-other-1', 'other-PAN.pdf',
+        '11111111-1111-1111-1111-111111111111'),
+       ('tenant', 'cccccccc-0000-0000-0000-0000000000c3', 'drive-other-2', 'untouched-PAN.pdf',
         '11111111-1111-1111-1111-111111111111');
 
 -- A real meter reading, filed by the manager. Without a row to hit, the
@@ -69,47 +91,84 @@ values ('dddddddd-0000-0000-0000-0000000000c1', '2026-07-01', '2026-07-31', 1000
 
 
 \echo ''
-\echo '=== a manager cannot reach a tenant by leasing them a unit ========'
+\echo '=== a manager may place any tenant, and reaches only what that gives ='
 set local role authenticated;
 do $$ begin perform set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true); end $$;
 
 do $$
 begin
-  perform public._assert_num('baseline: the other tenant is invisible',
-    (select count(*) from public.tenants where id = 'cccccccc-0000-0000-0000-0000000000c2'), 0);
-  perform public._assert_num('baseline: and so are their documents',
+  -- Inverted by 20260810000100: a tenant leasing elsewhere is visible, because
+  -- the office needs to be able to give the same person a second unit.
+  perform public._assert_num('baseline: the other tenant''s row is visible',
+    (select count(*) from public.tenants where id = 'cccccccc-0000-0000-0000-0000000000c2'), 1);
+
+  -- Unchanged, and this is the assertion that keeps the change honest.
+  -- my_tenant_ids() was deliberately not widened, so documents stay shut.
+  perform public._assert_num('baseline: but their documents are not',
     (select count(*) from public.documents
       where entity_id = 'cccccccc-0000-0000-0000-0000000000c2'), 0);
 end $$;
 
--- The attack: an empty unit of my own, and somebody else's tenant on it. Before
--- the fix this was accepted and handed over the tenant's name, phone, email and
--- every document filed against them, plus UPDATE on the tenant row — permanently,
--- because leases_delete is owner_admin only and my_leased_tenant_ids() counts
--- ended leases.
-select public._assert_denied(
-  'a manager cannot put another building''s tenant on their own unit',
-  $sql$insert into public.leases (unit_id, tenant_id, rent_amount, due_day, start_date)
-       values ('bbbbbbbb-0000-0000-0000-0000000000c9',
-               'cccccccc-0000-0000-0000-0000000000c2', 1, 1, '2026-01-01')$sql$);
+/*
+ * What used to be the attack is now the feature.
+ *
+ * 20260808000500 added `tenant_id in my_tenant_ids()` to leases_insert after
+ * reproducing this: an empty unit of my own, somebody else's tenant on it, and
+ * the manager gains that tenant's documents plus UPDATE on their row. The owner
+ * decided on 10 August that a manager MUST be able to place any tenant, so the
+ * clause is gone and the escalation comes back with it.
+ *
+ * That is a deliberate trade, not an oversight, and it is recorded as one in
+ * ASSUMPTIONS 2.8. It is also permanent — leases_delete is owner_admin only and
+ * my_leased_tenant_ids() counts ended leases — so what remains is attribution:
+ * the INSERT writes an audit_log row naming the actor. The assertions below
+ * state the consequence out loud rather than leaving it to be discovered.
+ */
+select public._assert_rows(
+  'a manager may put another building''s tenant on their own unit',
+  $sql$insert into public.leases (unit_id, tenant_id, due_day, start_date)
+       values ('bbbbbbbb-0000-0000-0000-0000000000c6',
+               'cccccccc-0000-0000-0000-0000000000c2', 1, '2026-01-01')
+       returning id$sql$, 1);
 
 do $$
 begin
-  perform public._assert_num('and the tenant is still invisible afterwards',
-    (select count(*) from public.tenants where id = 'cccccccc-0000-0000-0000-0000000000c2'), 0);
+  -- The accepted consequence, asserted so nobody has to rediscover it.
+  perform public._assert_num('and thereby DOES reach their documents — accepted, ASSUMPTIONS 2.8',
+    (select count(*) from public.documents
+      where entity_id = 'cccccccc-0000-0000-0000-0000000000c2'), 1);
+
+  /*
+   * The standing control, and the reason the fixture carries a third tenant.
+   * Reaching c2's documents is legitimate now — pm1 holds one of their
+   * agreements. c3 leases elsewhere and has never been attached to anything of
+   * pm1's, so it is the tenant that proves visibility alone grants nothing.
+   * If someone "simplifies" this change by widening my_tenant_ids(), this is
+   * the assertion that fails.
+   */
+  perform public._assert_num('but an untouched tenant''s documents stay shut',
+    (select count(*) from public.documents
+      where entity_id = 'cccccccc-0000-0000-0000-0000000000c3'), 0);
+
+  perform public._assert_no_rows('and their record stays uneditable', $q$
+    update public.tenants set phone = '+919990007777'
+     where id = 'cccccccc-0000-0000-0000-0000000000c3' returning id$q$);
 end $$;
 
--- The control. my_tenant_ids() carries a "nobody's tenant yet" branch precisely
--- so the office can enter a tenant and a manager can then start their first
--- agreement. Using can_access_tenant() here instead would have blocked this and
--- still looked like a fix.
+-- The ordinary case, kept as a smoke test. It no longer isolates anything about
+-- the lease policy — since 20260810000100 leases_insert constrains only the
+-- unit, so a first lease for a brand-new tenant passes for the same reason every
+-- other attach does. It still earns its place: it is the shortest path through
+-- create-tenant-then-lease, which is the workflow this file's fixtures exist to
+-- protect. What my_tenant_ids()'s "nobody's tenant yet" branch now guards is
+-- DOCUMENTS, exercised in 03_manager_scope_test.sql.
 do $$
 declare v_t uuid; v_l uuid;
 begin
   insert into public.tenants (name, phone) values ('Brand New', '+919990000103')
   returning id into v_t;
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day, start_date)
-  values ('bbbbbbbb-0000-0000-0000-0000000000c9', v_t, 15000, 5, '2026-02-01')
+  insert into public.leases (unit_id, tenant_id, due_day, start_date)
+  values ('bbbbbbbb-0000-0000-0000-0000000000c9', v_t, 5, '2026-02-01')
   returning id into v_l;
   perform public._assert('control: a first lease for a not-yet-leased tenant still works',
     v_l is not null);
@@ -137,17 +196,16 @@ select public._assert_denied(
 select public._assert_denied(
   'renewed_from_lease_id is refused on INSERT',
   $sql$insert into public.leases
-         (unit_id, tenant_id, rent_amount, due_day, start_date, renewed_from_lease_id)
+         (unit_id, tenant_id, due_day, start_date, renewed_from_lease_id)
        values ('bbbbbbbb-0000-0000-0000-0000000000c7',
-               'cccccccc-0000-0000-0000-0000000000c1', 1, 1, '2026-06-01',
+               'cccccccc-0000-0000-0000-0000000000c1', 1, '2026-06-01',
                'dddddddd-0000-0000-0000-0000000000c1')$sql$);
 
 do $$
 declare v_l uuid; v_new uuid;
 begin
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day, start_date)
-  values ('bbbbbbbb-0000-0000-0000-0000000000c8', 'cccccccc-0000-0000-0000-0000000000c1',
-          15000, 5, '2026-02-01')
+  insert into public.leases (unit_id, tenant_id, due_day, start_date)
+  values ('bbbbbbbb-0000-0000-0000-0000000000c8', 'cccccccc-0000-0000-0000-0000000000c1', 5, '2026-02-01')
   returning id into v_l;
   perform public._assert('control: an ordinary new lease is unaffected', v_l is not null);
 
@@ -216,10 +274,15 @@ do $$ begin perform set_config('request.jwt.claim.sub', '', true); end $$;
 do $$
 declare v_new uuid; v_n int; v_aug int;
 begin
-  insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind)
-  values ('dddddddd-0000-0000-0000-0000000000c1','2026-06-01','2026-06-30','2026-06-05',20000,'rent'),
-         ('dddddddd-0000-0000-0000-0000000000c1','2026-07-01','2026-07-31','2026-07-05',20000,'rent'),
-         ('dddddddd-0000-0000-0000-0000000000c1','2026-08-01','2026-08-31','2026-08-05',20000,'rent');
+  -- Rent history is rent_periods now, and seeding it here is the whole point of
+  -- the block: lease_billing_anchor reads the predecessor's LAST RAISED MONTH,
+  -- so a fixture that seeds rent_dues leaves the floor null and the anchor
+  -- silently falls back to the renewal's own start month — which is the bug
+  -- this block exists to catch, arriving as a passing test.
+  insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+  values ('dddddddd-0000-0000-0000-0000000000c1','2026-06-01','2026-06-30','2026-06-05'),
+         ('dddddddd-0000-0000-0000-0000000000c1','2026-07-01','2026-07-31','2026-07-05'),
+         ('dddddddd-0000-0000-0000-0000000000c1','2026-08-01','2026-08-31','2026-08-05');
 
   v_new := public.renew_lease('dddddddd-0000-0000-0000-0000000000c1'::uuid,
                               '2026-08-15'::date, '2027-08-14'::date, 25000::numeric);
@@ -238,14 +301,14 @@ begin
   -- the two rows sit on two different leases, so no unique index can.
   v_n := public.generate_rent_dues('2026-08-20'::date, 3, '2026-06-01'::date);
 
-  select count(*) into v_aug from public.rent_dues
-   where period_start = '2026-08-01' and kind = 'rent'
+  select count(*) into v_aug from public.rent_periods
+   where period_start = '2026-08-01'
      and lease_id in ('dddddddd-0000-0000-0000-0000000000c1', v_new);
   perform public._assert_num('August is billed exactly once across the renewal', v_aug, 1);
 
   perform public._assert('and it stays on the agreement that raised it',
-    (select lease_id = 'dddddddd-0000-0000-0000-0000000000c1' from public.rent_dues
-      where period_start = '2026-08-01' and kind = 'rent'
+    (select lease_id = 'dddddddd-0000-0000-0000-0000000000c1' from public.rent_periods
+      where period_start = '2026-08-01'
         and lease_id in ('dddddddd-0000-0000-0000-0000000000c1', v_new)));
 
   -- The control: p_from must still override the rule it is meant to override,
@@ -274,18 +337,18 @@ declare v_charge uuid; v_lines int; v_month date;
 begin
   v_month := date_trunc('month', (now() at time zone 'Asia/Kolkata')::date)::date;
 
-  -- The catch-up block above already raised rent for this month on this lease,
-  -- and rent_dues_rent_uk refuses a second. raise_new_charge_first_month only
-  -- fires for a month that already has rent, so the row is required — stated
-  -- rather than inserted blindly.
-  insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind)
+  -- The catch-up block above may already have raised this month's reminder on
+  -- this lease, and rent_periods_lease_period_uk refuses a second.
+  -- raise_new_charge_first_month only fires for a month that already carries a
+  -- REMINDER, so the row is required — stated rather than inserted blindly.
+  insert into public.rent_periods (lease_id, period_start, period_end, due_date)
   select 'dddddddd-0000-0000-0000-0000000000c2', v_month,
          (v_month + interval '1 month' - interval '1 day')::date,
-         (v_month + 4), 90000, 'rent'
+         (v_month + 4)
   where not exists (
-    select 1 from public.rent_dues
+    select 1 from public.rent_periods
      where lease_id = 'dddddddd-0000-0000-0000-0000000000c2'
-       and kind = 'rent' and period_start = v_month);
+       and period_start = v_month);
 
   insert into public.lease_charges (lease_id, name, amount, start_month)
   values ('dddddddd-0000-0000-0000-0000000000c2', 'Maintenance', 2000, v_month)

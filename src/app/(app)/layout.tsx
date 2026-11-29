@@ -93,7 +93,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
 
   return (
     <QueryProvider>
-      <AppShell role={profile.role as AppRole} name={profile.name}>
+      <AppShell role={profile.role as AppRole} name={profile.name} userId={user.id}>
         {children}
       </AppShell>
     </QueryProvider>

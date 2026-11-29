@@ -19,13 +19,12 @@ import {
   TextInput,
 } from '@/components/ui';
 import { friendlyDbError } from '@/lib/errors';
-import { dayAfter, formatDate, formatMoney, oneYearLess, parsePositiveMoney, previousDay } from '@/lib/format';
+import { dayAfter, formatDate, oneYearLess, previousDay } from '@/lib/format';
 import { keys } from '@/lib/query';
 import { createClient } from '@/lib/supabase/client';
 
 type LeaseForRenewal = {
   id: string;
-  rent_amount: number;
   due_day: number;
   start_date: string | null;
   end_date: string | null;
@@ -77,7 +76,7 @@ export default function RenewLeasePage() {
       const { data, error: readError } = await createClient()
         .from('leases')
         .select(
-          'id, rent_amount, due_day, start_date, end_date, status, renewal_status, tenants(name), units(label, properties(id, name))',
+          'id, due_day, start_date, end_date, status, renewal_status, tenants(name), units(label, properties(id, name))',
         )
         .eq('id', leaseId)
         .maybeSingle();
@@ -101,7 +100,6 @@ export default function RenewLeasePage() {
    */
   const [pickedStart, setPickedStart] = useState<string | null>(null);
   const [pickedEnd, setPickedEnd] = useState<string | null>(null);
-  const [pickedRent, setPickedRent] = useState<string | null>(null);
   const [pickedDueDay, setPickedDueDay] = useState<string | null>(null);
   const [copyCharges, setCopyCharges] = useState(true);
   const [copyParties, setCopyParties] = useState(true);
@@ -111,7 +109,6 @@ export default function RenewLeasePage() {
   const suggestedStart = lease?.end_date ? dayAfter(lease.end_date) : '';
   const startDate = pickedStart ?? suggestedStart;
   const endDate = pickedEnd ?? (suggestedStart ? oneYearLess(suggestedStart) : '');
-  const rent = pickedRent ?? (lease ? String(lease.rent_amount) : '');
   const dueDay = pickedDueDay ?? (lease ? String(lease.due_day) : '');
 
   const unitPropertyId = lease?.units?.properties?.id;
@@ -119,31 +116,6 @@ export default function RenewLeasePage() {
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
-
-    /*
-     * Parsed, not Number()'d, and refused rather than sent.
-     *
-     * These are type="text" fields on purpose — a numeric keypad beats a spinner
-     * on a phone — so people type 55,000 and ₹55000, both of which Number()
-     * turns into NaN. JSON.stringify then sends NaN as null, and renew_lease
-     * does coalesce(p_rent_amount, old_lease.rent_amount). The renewal
-     * SUCCEEDED, showed no error, and quietly carried last year's rent into the
-     * new agreement.
-     *
-     * It hid itself, too: the live increase summary further down computed
-     * Number(rent) the same way, so Number.isFinite(increase) was false and the
-     * one thing on screen that would have shown the mistake disappeared in
-     * exactly the case where it mattered.
-     *
-     * Blank still means "keep the same rent" — that is what null is for. What
-     * is refused is text that cannot be read as money, because guessing which
-     * of those two a user meant is how the bug happened in the first place.
-     */
-    const parsedRent = rent.trim() === '' ? null : parsePositiveMoney(rent);
-    if (rent.trim() !== '' && parsedRent == null) {
-      setError('Enter the new rent as a number, or leave it blank to keep the current rent.');
-      return;
-    }
 
     const parsedDueDay = dueDay.trim() === '' ? null : Number(dueDay.trim());
     if (parsedDueDay != null && (!Number.isInteger(parsedDueDay) || parsedDueDay < 1 || parsedDueDay > 31)) {
@@ -157,7 +129,6 @@ export default function RenewLeasePage() {
       p_lease_id: leaseId,
       p_start_date: startDate,
       p_end_date: endDate || null,
-      p_rent_amount: parsedRent,
       p_due_day: parsedDueDay,
       p_copy_charges: copyCharges,
       p_copy_parties: copyParties,
@@ -254,13 +225,6 @@ export default function RenewLeasePage() {
     );
   }
 
-  const oldRent = Number(lease.rent_amount);
-  // Same parser as the submit path, so the summary cannot say one thing while
-  // the request sends another — which is precisely how the old rent used to
-  // survive a renewal unnoticed.
-  const newRent = rent.trim() === '' ? oldRent : (parsePositiveMoney(rent) ?? Number.NaN);
-  const increase = newRent - oldRent;
-
   /*
    * Starting before the current term is due to finish is a real thing — a tenant
    * re-signs mid-term, or the agreement is replaced — but it is not a plain
@@ -323,16 +287,13 @@ export default function RenewLeasePage() {
             ) : null}
           </Fieldset>
 
+          {/*
+            No rent on a renewal either. The successor agreement inherits the
+            due day and nothing about price — what rent is worth left this
+            system on 22 August (20260822000800), and renew_lease ignores
+            p_rent_amount as of 20260822000600.
+          */}
           <Fieldset legend="Rent" columns={2}>
-            <Field label="Monthly rent" required>
-              <TextInput
-                inputMode="decimal"
-                value={rent}
-                onChange={(e) => setPickedRent(e.target.value)}
-                required
-              />
-            </Field>
-
             <Field label="Rent due on day" hint="Day of the month, 1 to 31." required>
               <TextInput
                 type="number"
@@ -345,16 +306,6 @@ export default function RenewLeasePage() {
               />
             </Field>
           </Fieldset>
-
-          {increase !== 0 && Number.isFinite(increase) ? (
-            <p className="text-sm text-ink-muted">
-              {increase > 0 ? 'An increase of ' : 'A reduction of '}
-              <span className="numeric font-semibold text-ink">
-                {formatMoney(Math.abs(increase))}
-              </span>{' '}
-              a month, from {formatMoney(oldRent)}.
-            </p>
-          ) : null}
 
           <Fieldset legend="Carry across" columns={1}>
             <label className="flex items-start gap-3">

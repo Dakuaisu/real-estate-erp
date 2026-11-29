@@ -39,7 +39,14 @@ function PaidBySelect({ name }: { name: string }) {
   );
 }
 
-type UnitOption = { id: string; label: string; properties: { name: string } | null };
+type UnitOption = {
+  id: string;
+  label: string;
+  // electricity_rate is the BUILDING's default price per unit
+  // (20260816000100_property_electricity_rate.sql). It is fetched so picking a
+  // unit can pre-fill the rate field below.
+  properties: { name: string; electricity_rate: number | null } | null;
+};
 type TenantOption = { id: string; name: string };
 
 /**
@@ -56,9 +63,30 @@ export default function NewLeasePage() {
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const presetUnitId = searchParams.get('unitId') ?? '';
+  /*
+   * Same escape hatch as ?unitId, and it became necessary for the same reason on
+   * the other axis. Until 20260810000100 a manager's tenant dropdown held only
+   * their own tenants and could not realistically reach LIST_LIMIT; it now draws
+   * the whole portfolio for everyone, so the tenant page links here with the
+   * tenant already chosen rather than trusting them to be inside the cap.
+   */
+  const presetTenantId = searchParams.get('tenantId') ?? '';
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /*
+   * Which unit is picked, tracked only so the electricity rate can be pre-filled
+   * from the building it belongs to.
+   *
+   * The rate is filled HERE rather than by a database trigger on purpose. The
+   * submit below sends an explicit null when the box is blank, and null is a real
+   * state — "this unit has no sub-meter". A trigger that filled it in would make
+   * a non-metered lease impossible to create from this form: the operator clears
+   * the box, the database puts the rate back, and nothing on screen says so.
+   * Pre-filling a visible field keeps both behaviours — the common case is typed
+   * for you, and deleting it still means what it has always meant.
+   */
+  const [selectedUnitId, setSelectedUnitId] = useState(presetUnitId);
 
   /*
    * The one field this form tracks, so "Ends on" can refuse a date before it.
@@ -116,7 +144,11 @@ export default function NewLeasePage() {
     queryFn: async () => {
       const supabase = createClient();
       const [unitResult, tenantResult] = await Promise.all([
-        supabase.from('units').select('id, label, properties(name)').order('label').limit(LIST_LIMIT),
+        supabase
+          .from('units')
+          .select('id, label, properties(name, electricity_rate)')
+          .order('label')
+          .limit(LIST_LIMIT),
         supabase.from('tenants').select('id, name').order('name').limit(LIST_LIMIT),
       ]);
 
@@ -155,6 +187,14 @@ export default function NewLeasePage() {
   });
 
   const units = data?.units ?? null;
+
+  // The building behind the chosen unit, for the electricity default. A unit
+  // that arrived by ?unitId= and fell outside the truncated list has no entry
+  // here, so both come back undefined and the field stays blank rather than
+  // guessing a price.
+  const selectedUnit = units?.find((u) => u.id === selectedUnitId) ?? null;
+  const buildingRate = selectedUnit?.properties?.electricity_rate ?? null;
+  const buildingName = selectedUnit?.properties?.name ?? null;
   const tenants = data?.tenants ?? null;
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -175,13 +215,7 @@ export default function NewLeasePage() {
     const unitId = String(form.get('unit_id'));
     const tenantId = String(form.get('tenant_id'));
 
-    const rentAmount = num('rent_amount');
     const dueDay = num('due_day');
-    if (rentAmount == null || rentAmount < 0) {
-      setBusy(false);
-      setError('Enter the rent as a number, for example 50000.');
-      return;
-    }
     if (dueDay == null || dueDay < 1 || dueDay > 31) {
       setBusy(false);
       setError('The rent due day must be a number between 1 and 31.');
@@ -193,7 +227,6 @@ export default function NewLeasePage() {
       .insert({
         unit_id: unitId,
         tenant_id: tenantId,
-        rent_amount: rentAmount,
         due_day: dueDay,
         deposit: num('deposit'),
         electricity_rate: num('electricity_rate'),
@@ -242,6 +275,14 @@ export default function NewLeasePage() {
     void queryClient.invalidateQueries({ queryKey: keys.followUp });
     void queryClient.invalidateQueries({ queryKey: keys.tenants });
     void queryClient.invalidateQueries({ queryKey: keys.tenant(tenantId) });
+    /*
+     * Creating the lease is what earns document access to this tenant — it puts
+     * them inside my_tenant_ids() via my_leased_tenant_ids(). The documents key
+     * sits outside the keys.tenants prefix and nothing else invalidates it, and
+     * its staleTime is STALE.masterData, so without this the manager who just
+     * placed the tenant is told for five minutes that they have no documents.
+     */
+    void queryClient.invalidateQueries({ queryKey: keys.documents('tenant', tenantId) });
     // The unit's status is derived from its leases, so the property that owns it
     // changes with it. The unit list on this form carries the property name but
     // not its id, so the invalidation is by prefix.
@@ -254,7 +295,7 @@ export default function NewLeasePage() {
   const header = (
     <PageHeader
       title="Add a lease"
-      subtitle="Links a tenant to a unit and sets the rent that will be charged each month."
+      subtitle="Links a tenant to a unit and sets the monthly rent reminder day."
       breadcrumbs={[{ label: 'Properties', href: '/properties' }, { label: 'Add a lease' }]}
       backHref="/properties"
     />
@@ -305,10 +346,19 @@ export default function NewLeasePage() {
             */}
           {isTruncated(units) || isTruncated(tenants) ? (
             <div className="mb-5">
+              {/*
+                The advice is split because the two halves have different
+                answers, and the tenant half only started mattering when the
+                tenant list went portfolio-wide (20260810000100). Telling
+                somebody whose TENANT is missing to "start from its property
+                page" sent them to a screen that presets the unit and leaves the
+                same truncated tenant picker in front of them.
+              */}
               <InfoNote>
                 This portfolio has more than {LIST_LIMIT.toLocaleString('en-IN')} units or tenants,
-                so the lists below are not complete. If the one you want is missing, start from its
-                property page instead — the unit is filled in for you from there.
+                so the lists below are not complete. If the unit you want is missing, start from its
+                property page — it is filled in for you from there. If the tenant is missing, open
+                them from the Tenants list and use Add a lease.
               </InfoNote>
             </div>
           ) : null}
@@ -326,7 +376,12 @@ export default function NewLeasePage() {
                   to a dead end. The label is unknown here (it was not in the
                   fetched page), so it says what it honestly can.
                 */}
-                <Select name="unit_id" defaultValue={presetUnitId} required>
+                <Select
+                  name="unit_id"
+                  defaultValue={presetUnitId}
+                  required
+                  onChange={(e) => setSelectedUnitId(e.target.value)}
+                >
                   <option value="">Choose a unit…</option>
                   {presetUnitId && !units.some((u) => u.id === presetUnitId) ? (
                     <option value={presetUnitId}>The unit you came from</option>
@@ -341,8 +396,13 @@ export default function NewLeasePage() {
               </Field>
 
               <Field label="Tenant" required>
-                <Select name="tenant_id" required defaultValue="">
+                {/* A preset tenant outside the truncated list gets an option too
+                    — see the note on the unit picker above. */}
+                <Select name="tenant_id" required defaultValue={presetTenantId}>
                   <option value="">Choose a tenant…</option>
+                  {presetTenantId && !tenants.some((t) => t.id === presetTenantId) ? (
+                    <option value={presetTenantId}>The tenant you came from</option>
+                  ) : null}
                   {tenants.map((tenant) => (
                     <option key={tenant.id} value={tenant.id}>
                       {tenant.name}
@@ -352,11 +412,13 @@ export default function NewLeasePage() {
               </Field>
             </Fieldset>
 
+            {/*
+              No rent amount. This system records WHEN rent is due and whether it
+              has been received, not what it is worth — that left on 22 August
+              (20260822000800). The due day stays: it decides when the reminder is
+              raised and when the tenant lands on the chase list.
+            */}
             <Fieldset legend="Rent" columns={2}>
-              <Field label="Monthly rent" required>
-                <TextInput name="rent_amount" inputMode="decimal" required placeholder="50000" />
-              </Field>
-
               <Field label="Rent due on day" hint="Day of the month, 1 to 31." required>
                 <TextInput
                   name="due_day"
@@ -457,9 +519,24 @@ export default function NewLeasePage() {
             <Fieldset legend="Electricity" columns={1}>
               <Field
                 label="Price per electricity unit"
-                hint="Optional. Set this if the unit has its own meter and electricity is charged on top of rent. You can change it later."
+                hint={
+                  buildingRate != null
+                    ? `Filled in from ${buildingName ?? 'the property'}, which bills at ${buildingRate} a unit. Change it for a shop on its own price, or clear it if this unit has no meter.`
+                    : 'Optional. Set this if the unit has its own meter and electricity is charged on top of rent. You can change it later.'
+                }
               >
-                <TextInput name="electricity_rate" inputMode="decimal" placeholder="e.g. 13" />
+                {/*
+                  key on the unit: switching to a unit in another building has to
+                  re-seed the field, and an uncontrolled input keeps its first
+                  defaultValue for ever without a remount.
+                */}
+                <TextInput
+                  key={selectedUnitId}
+                  name="electricity_rate"
+                  inputMode="decimal"
+                  placeholder="e.g. 13"
+                  defaultValue={buildingRate != null ? String(buildingRate) : ''}
+                />
               </Field>
             </Fieldset>
 

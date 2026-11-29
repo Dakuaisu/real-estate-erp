@@ -201,27 +201,47 @@ end $$;
 
 
 \echo ''
-\echo '=== CASE 6: an escalation never rewrites an existing period ======'
+\echo '=== CASE 6: a later edit never rewrites a raised reminder ========'
 do $$
 declare
   v_lease uuid;
-  v_bal   jsonb;
-  v_as_of date := (select as_of from t_ref);
+  v_n     int;
 begin
+  /*
+   * This case used to prove that a rent escalation did not re-price a month
+   * already generated. Rent left the schema in 20260822000800 — the system
+   * records THAT a month is owed and never what it is worth — so there is no
+   * amount left to re-price.
+   *
+   * The invariant underneath it survives intact and still needs guarding: a
+   * month, once raised, is history and nothing edited afterwards may rewrite it.
+   * due_day is the column that would do the damage now, because it decides the
+   * due date every reminder is stamped with, and the follow-up list sorts and
+   * ages the whole portfolio by exactly that date.
+   */
   v_lease := public._mk_lease('C6', 50000, 10);
 
-  -- June period generated at the old rent.
+  -- June raised while rent was due on the 10th.
   perform public.generate_rent_dues('2026-06-10');
-  -- Rent escalates.
-  update public.leases set rent_amount = 60000 where id = v_lease;
-  -- July period generated at the new rent.
-  perform public.generate_rent_dues('2026-07-10');
+  -- The agreement moves to the 20th.
+  update public.leases set due_day = 20 where id = v_lease;
+  -- July raised under the new day.
+  perform public.generate_rent_dues('2026-07-20');
 
-  v_bal := public.get_lease_balance(v_lease, v_as_of);
+  perform public._assert_num('C6 June keeps the due date it was raised with',
+    (select count(*) from public.rent_periods rp
+     where rp.lease_id = v_lease
+       and rp.period_start = '2026-06-01'
+       and rp.due_date = '2026-06-10'), 1);
 
-  perform public._assert_num('C6 June still at old rent', (v_bal->'periods'->0->>'amount')::numeric, 50000);
-  perform public._assert_num('C6 July at new rent',       (v_bal->'periods'->1->>'amount')::numeric, 60000);
-  perform public._assert_num('C6 total reflects both',    (v_bal->>'total_due')::numeric,            110000);
+  perform public._assert_num('C6 July takes the new one',
+    (select count(*) from public.rent_periods rp
+     where rp.lease_id = v_lease
+       and rp.period_start = '2026-07-01'
+       and rp.due_date = '2026-07-20'), 1);
+
+  select count(*) into v_n from public.rent_periods where lease_id = v_lease;
+  perform public._assert_num('C6 and exactly two months are on the books', v_n, 2);
 end $$;
 
 
@@ -239,8 +259,8 @@ begin
   v_n1 := public.generate_rent_dues('2026-02-28');
   perform public._assert('C7 generated on clamped due day', v_n1 >= 1, format('created=%s', v_n1));
 
-  select rd.due_date into v_due
-  from public.rent_dues rd where rd.lease_id = v_lease;
+  select rp.due_date into v_due
+  from public.rent_periods rp where rp.lease_id = v_lease;
   perform public._assert_text('C7 Feb due date clamped to 28th', v_due::text, '2026-02-28');
 
   -- Re-running the same day creates nothing (unique constraint + do nothing).
@@ -248,17 +268,27 @@ begin
   perform public._assert_num('C7 re-run is a no-op', v_n2, 0);
 
   -- Nothing is generated on a day that is not the lease's due day.
+  -- Reads rent_periods, like the assertion below it. Against rent_dues this
+  -- expects 0 and gets 0 whatever generation does, because generation has not
+  -- written there since 20260822000500 — a guard that cannot fail guards
+  -- nothing.
+  --
+  -- And it RUNS on a non-due day, which it did not before: March is inside the
+  -- look-back window and its clamped due date is the 31st, so only the
+  -- `v_due > p_as_of` gate holds this at zero. Without the run the assertion was
+  -- counting a month nothing had yet been asked to raise.
+  perform public.generate_rent_dues('2026-03-15');
   perform public._assert_num('C7 no generation on a non-due day',
-    (select count(*) from public.rent_dues rd where rd.lease_id = v_lease and rd.period_start = '2026-03-01'), 0);
+    (select count(*) from public.rent_periods rp where rp.lease_id = v_lease and rp.period_start = '2026-03-01'), 0);
   perform public.generate_rent_dues('2026-03-31');
   perform public._assert_num('C7 generated in March on the 31st',
-    (select count(*) from public.rent_dues rd where rd.lease_id = v_lease and rd.period_start = '2026-03-01'), 1);
+    (select count(*) from public.rent_periods rp where rp.lease_id = v_lease and rp.period_start = '2026-03-01'), 1);
 
   -- Ended leases are skipped.
   update public.leases set status = 'ended' where id = v_lease;
   perform public.generate_rent_dues('2026-04-30');
   perform public._assert_num('C7 ended lease not generated',
-    (select count(*) from public.rent_dues rd where rd.lease_id = v_lease and rd.period_start = '2026-04-01'), 0);
+    (select count(*) from public.rent_periods rp where rp.lease_id = v_lease and rp.period_start = '2026-04-01'), 0);
 end $$;
 
 
@@ -439,15 +469,18 @@ begin
     (select count(*) from public.audit_log a
      where a.entity = 'leases' and a.entity_id = v_lease and a.action = 'insert'), 1);
 
-  update public.leases set rent_amount = 55000 where id = v_lease;
+  -- due_day rather than rent: the audit payload is to_jsonb of the whole row, so
+  -- any column proves the before/after capture, and this is one the lease still
+  -- has. _mk_lease created it on the 5th.
+  update public.leases set due_day = 15 where id = v_lease;
   perform public._assert_num('C10 lease update audited with before/after',
     (select count(*) from public.audit_log a
      where a.entity = 'leases' and a.entity_id = v_lease and a.action = 'update'
-       and (a.before->>'rent_amount')::numeric = 50000
-       and (a.after ->>'rent_amount')::numeric = 55000), 1);
+       and (a.before->>'due_day')::int = 5
+       and (a.after ->>'due_day')::int = 15), 1);
 
   -- A no-op update should not create noise.
-  update public.leases set rent_amount = 55000 where id = v_lease;
+  update public.leases set due_day = 15 where id = v_lease;
   perform public._assert_num('C10 no-op update not audited',
     (select count(*) from public.audit_log a
      where a.entity = 'leases' and a.entity_id = v_lease and a.action = 'update'), 1);

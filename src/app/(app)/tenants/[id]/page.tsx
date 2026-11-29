@@ -6,6 +6,8 @@ import {
   useCanLogPayments,
   useCanManagePortfolio,
   useCanUploadDocuments,
+  useIsOwnerAdmin,
+  useUserId,
 } from '@/components/AppShell';
 import { DocumentPanel } from '@/components/DocumentPanel';
 import { WhatsAppLink } from '@/components/WhatsAppButton';
@@ -27,6 +29,7 @@ import { formatDate, formatMoney, ordinal } from '@/lib/format';
 import { formatIndianPhone } from '@/lib/phone';
 import { driveWarningMessage } from '@/lib/drive-warning';
 import { keys } from '@/lib/query';
+import { rentDueLabel } from '@/lib/rent';
 import { rpc } from '@/lib/rpc';
 import type { TenantPage } from '@/lib/types';
 
@@ -44,6 +47,8 @@ export default function TenantDetailPage() {
   const canLogPayments = useCanLogPayments();
   const canManage = useCanManagePortfolio();
   const canUploadDocuments = useCanUploadDocuments();
+  const isOwnerAdmin = useIsOwnerAdmin();
+  const userId = useUserId();
 
   /*
    * One call, not one per lease.
@@ -62,6 +67,40 @@ export default function TenantDetailPage() {
 
   const tenant = data?.tenant ?? null;
   const leases = data?.leases ?? null;
+
+  /*
+   * Agreements this tenant holds on properties this user does not manage.
+   *
+   * Since 20260810000100 every member of staff can see every tenant, so reaching
+   * this page no longer implies being able to see their agreements. `leases` is
+   * RLS-scoped and comes back empty or short, and every figure derived from it
+   * is correspondingly partial. Nothing below may state a total, an absence, or
+   * a settled balance without consulting this first (ASSUMPTIONS 6.11, 2.8).
+   */
+  const hiddenLeases = data?.hidden_lease_count ?? 0;
+  const hasHidden = hiddenLeases > 0;
+
+  /*
+   * Whether this user may WRITE against this tenant — edit the record, file a
+   * document — as opposed to merely seeing them, which everybody now can.
+   *
+   * Mirrors my_tenant_ids() (20260804000700:138-159), branch for branch, because
+   * that is the predicate documents_insert judges by:
+   *   · leases one of my properties  → at least one visible lease
+   *   · I entered them               → created_by is me
+   *   · nobody's tenant yet          → no leases at all, visible or hidden
+   * plus the portfolio-wide short-circuit for an owner.
+   *
+   * Presentation only, as ever. The route and the policies refuse independently;
+   * this exists so nobody is offered a control that will be taken away from
+   * them after they have filled it in.
+   */
+  const visibleLeaseCount = leases?.length ?? 0;
+  const canActOnTenant =
+    isOwnerAdmin ||
+    (tenant != null && tenant.created_by === userId) ||
+    visibleLeaseCount > 0 ||
+    visibleLeaseCount + hiddenLeases === 0;
 
   if (isPending) {
     return (
@@ -137,7 +176,15 @@ export default function TenantDetailPage() {
               reminder is addressed by it. tenants_update has always allowed the
               correction; there was simply nowhere to make it.
             */}
-            {canManage ? (
+            {/*
+              canActOnTenant as well as canManage since 20260810000100: every
+              manager can now reach every tenant's page, but tenants_update is
+              still `created_by = auth.uid() or can_access_tenant(id)`. Offering
+              Edit for a tenant whose record belongs to another manager produces
+              a form that saves nothing — and an RLS-filtered UPDATE is zero rows
+              rather than an error, so it would have looked like it worked.
+            */}
+            {canManage && canActOnTenant ? (
               <ButtonLink href={`/tenants/${tenant.id}/edit`} variant="secondary" size="sm">
                 Edit
               </ButtonLink>
@@ -178,22 +225,55 @@ export default function TenantDetailPage() {
               order to give them a lease. "Add one from the unit on its property
               page" was directions to a screen this one can simply open.
 
-              No tenant is passed in the link: leases/new presets a unit from
-              ?unitId and picks the tenant from its own dropdown, so there is
-              nothing to hand it.
+              The tenant IS passed now. It used to be left out because the
+              dropdown could always find them; since 20260810000100 that dropdown
+              draws from the whole portfolio, so it can hit the 1,000-row cap and
+              the tenant this page is about may not be in it. leases/new presets
+              ?tenantId the same way it presets ?unitId, and for the same reason.
             */
-            <EmptyState
-              title="No lease yet"
-              action={canManage ? <ButtonLink href="/leases/new">Add a lease</ButtonLink> : undefined}
-            >
-              This tenant does not have a lease. Adding one links them to a unit and sets the
-              rent charged each month.
-            </EmptyState>
+            hasHidden ? (
+              /*
+                Not "no lease" — this tenant has agreements, on buildings this
+                user does not manage. Saying "No lease yet" here would be the
+                same false statement the tenant card avoids, and it is the one
+                that would send somebody to create a duplicate agreement.
+              */
+              <EmptyState
+                title={
+                  hiddenLeases === 1
+                    ? 'One agreement, on a property you do not manage'
+                    : `${hiddenLeases} agreements, on properties you do not manage`
+                }
+                action={
+                  canManage ? (
+                    <ButtonLink href={`/leases/new?tenantId=${tenant.id}`}>Add a lease</ButtonLink>
+                  ) : undefined
+                }
+              >
+                Their agreements, balances and documents stay with the manager of those
+                properties. You can still give them a unit on one of yours.
+              </EmptyState>
+            ) : (
+              <EmptyState
+                title="No lease yet"
+                action={
+                  canManage ? (
+                    <ButtonLink href={`/leases/new?tenantId=${tenant.id}`}>Add a lease</ButtonLink>
+                  ) : undefined
+                }
+              >
+                 This tenant does not have a lease. Adding one links them to a unit and sets the
+                 monthly rent reminder day.
+              </EmptyState>
+            )
           ) : (
             leases.map((lease) => {
               const outstanding = Number(lease.total_outstanding);
               const credit = Number(lease.credit);
-              const owes = outstanding > 0;
+              const months = lease.unpaid_rent_months ?? [];
+              const rentDue = rentDueLabel(months.length);
+              const owesBills = outstanding > 0;
+              const owes = owesBills || Boolean(rentDue);
               const propertyName = lease.property_name;
 
               return (
@@ -204,7 +284,7 @@ export default function TenantDetailPage() {
                         {lease.unit_label} · {propertyName}
                       </p>
                       <p className="numeric mt-0.5 text-sm text-ink-muted">
-                        {formatMoney(lease.rent_amount)} on the {ordinal(lease.due_day)} of the month
+                        Rent due on the {ordinal(lease.due_day)} of the month
                       </p>
                     </div>
                     {lease.status === 'ended' ? <Badge tone="neutral">Ended</Badge> : null}
@@ -213,20 +293,19 @@ export default function TenantDetailPage() {
                   <div className="mt-4 border-t border-line pt-4">
                     <StatBlock
                         size="md"
-                        label={owes ? 'Amount due now' : 'Balance'}
-                        value={owes ? formatMoney(outstanding) : 'Nothing due'}
+                         label={owesBills || !rentDue ? 'Electricity and charges' : 'Rent'}
+                         value={owesBills ? formatMoney(outstanding) : rentDue ?? 'No bills due'}
                         tone={owes ? 'overdue' : 'paid'}
                         hint={
-                          owes && lease.expected_payment_date ? (
-                            <span className="numeric">
-                              Expected by {formatDate(lease.expected_payment_date)}
-                            </span>
-                          ) : !owes && credit > 0 ? (
-                            <span>
-                              {formatMoney(credit)} paid in advance — used against next month
-                              automatically.
-                            </span>
-                          ) : undefined
+                           <>
+                             {owesBills && rentDue ? <p className="font-medium text-critical">{rentDue}</p> : null}
+                             {owes && lease.expected_payment_date ? (
+                               <p className="numeric">Expected by {formatDate(lease.expected_payment_date)}</p>
+                             ) : null}
+                             {credit > 0 ? (
+                               <p>{formatMoney(credit)} credit toward future electricity and charges.</p>
+                             ) : null}
+                           </>
                         }
                       />
                   </div>
@@ -242,6 +321,7 @@ export default function TenantDetailPage() {
                             propertyName,
                             unitLabel: lease.unit_label,
                             totalOutstanding: outstanding,
+                             unpaidRentMonths: months,
                             // The reminder falls back to the expected date when
                             // there is no oldest-unpaid date to quote, which is
                             // the case here: this screen deals in totals, and
@@ -280,11 +360,26 @@ export default function TenantDetailPage() {
                 },
                 { label: 'Email', value: tenant.email ?? '—' },
                 {
-                  label: 'Leases',
-                  value: leases ? String(leases.length) : '—',
+                  // "3" when one of them is somebody else's is a wrong answer to
+                  // "how many leases". Say what is being counted.
+                  label: hasHidden ? 'Leases you manage' : 'Leases',
+                  value: leases
+                    ? hasHidden
+                      ? `${leases.length} of ${leases.length + hiddenLeases}`
+                      : String(leases.length)
+                    : '—',
                 },
                 ...(leases && leases.length > 1
-                  ? [{ label: 'Owed across all leases', value: formatMoney(totalOwed) }]
+                  ? [
+                      {
+                        // The sum is over the visible leases only. Labelling a
+                        // partial figure "across all leases" is the most
+                        // confident false statement on the page, because it
+                        // reads as a settled total.
+                         label: hasHidden ? 'Bills due on your properties' : 'Bills due across all leases',
+                        value: formatMoney(totalOwed),
+                      },
+                    ]
                   : []),
               ]}
             />
@@ -294,7 +389,8 @@ export default function TenantDetailPage() {
             entityType="tenant"
             entityId={tenant.id}
             driveFolderId={tenant.drive_folder_id}
-            canUpload={canUploadDocuments}
+            canUpload={canUploadDocuments && canActOnTenant}
+            outOfScope={!canActOnTenant}
           />
         </aside>
       </div>

@@ -86,6 +86,21 @@ export function formatPeriod(periodStart: string): string {
   return periodFmt.format(parseISODate(periodStart));
 }
 
+/*
+ * The same month spelled out, for the one place a period is read by somebody
+ * outside the office: a WhatsApp reminder. "Aug 2026" is how a ledger writes a
+ * period; "August 2026" is how you say it to a tenant.
+ *
+ * The year is kept rather than dropped. A tenant chased in January for the rent
+ * of "November" should not have to work out which November.
+ */
+const monthLongFmt = new Intl.DateTimeFormat('en-IN', { month: 'long', year: 'numeric' });
+
+/** "June 2026" — a rent period as it appears in a message to a tenant. */
+export function formatMonthLong(periodStart: string): string {
+  return monthLongFmt.format(parseISODate(periodStart));
+}
+
 /** Today in the user's locale as yyyy-mm-dd, for date input defaults. */
 export function todayISO(): string {
   const now = new Date();
@@ -93,6 +108,19 @@ export function todayISO(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+const indianDateParts = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+/** The calendar day used by India's billing rules, independent of the device timezone. */
+export function todayInIndiaISO(): string {
+  const parts = indianDateParts.formatToParts(new Date());
+  return ['year', 'month', 'day'].map((type) => parts.find((part) => part.type === type)?.value).join('-');
 }
 
 /** "12 days late" / "Today" — plain words, no jargon. */

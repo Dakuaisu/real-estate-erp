@@ -70,6 +70,18 @@ export function mapDbError(message: string | null | undefined): string | null {
   if (m.includes('choose the date the renewed agreement starts')) {
     return 'Choose the date the renewed agreement starts.';
   }
+  if (m.includes('already been renewed')) {
+    return 'This agreement has already been renewed. Open the replacement agreement instead.';
+  }
+  if (m.includes('set by renewing it')) {
+    return 'Whether an agreement has been renewed is set by renewing it, not by hand.';
+  }
+  if (m.includes('only the owner can undo a rent tick')) {
+    return 'Only the owner can undo a rent tick.';
+  }
+  if (m.includes('a rent tick cannot be re-dated or re-assigned')) {
+    return 'A rent tick cannot be re-dated or re-assigned. Ask the owner to undo it.';
+  }
 
   /*
    * "Raise it now" pressed while the nightly job is mid-run. 20260808000100 made
@@ -82,8 +94,14 @@ export function mapDbError(message: string | null | undefined): string | null {
     return 'Rent is already being raised right now. Give it a minute, then refresh this page.';
   }
 
-  if (m.includes('rent_dues_lease_period_uk') || (m.includes('duplicate key') && m.includes('rent_dues'))) {
+  if (m.includes('rent_periods_lease_period_uk') || m.includes('rent_dues_lease_period_uk') || (m.includes('duplicate key') && m.includes('rent_dues'))) {
     return 'A rent period for that month already exists on this lease.';
+  }
+  if (m.includes('electricity_readings_lease_period_uk')) {
+    return 'A meter reading already exists for that month. Choose a different month or correct the recorded reading.';
+  }
+  if (m.includes('leases_expected_date_horizon_chk')) {
+    return 'Choose an expected payment date within the next two years.';
   }
   // The database allows one active agreement per unit. The unit dropdown does
   // not filter out occupied units, so this is the message that explains it.
@@ -107,7 +125,12 @@ export function mapDbError(message: string | null | undefined): string | null {
     return 'Enter their full name — a space is not a name.';
   }
   if (m.includes('lease_charges_lease_name_uk')) {
-    return 'This agreement already has a charge with that name. Give this one a different name, or edit the existing charge.';
+    // "Correct amount" on the existing row is the control this points at. It was
+    // a dead end until 10 August — the panel had no update control at all, so a
+    // user who followed this advice found nothing to follow it with, and a
+    // property manager could not even take the other branch, since Remove is
+    // owner-only.
+    return 'This agreement already has a charge with that name. Use “Correct amount” on the existing one, or give this one a different name.';
   }
   if (m.includes('units_property_label_uk')) {
     return 'That unit name is already used in this property. Give it a different one.';
@@ -136,6 +159,9 @@ export function mapDbError(message: string | null | undefined): string | null {
   }
   if (m.includes('tenants_phone_e164_chk')) {
     return 'Enter the mobile number with country code, for example +919876543210.';
+  }
+  if (m.includes('lease_parties_phone_chk')) {
+    return 'Enter their phone number with a country code, for example +919876543210, or leave it blank.';
   }
   if (m.includes('payments_amount_check')) {
     return 'Enter an amount greater than zero.';

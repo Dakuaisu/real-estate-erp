@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { Badge, Panel } from '@/components/ui';
-import { formatDate, formatMoney } from '@/lib/format';
+import { formatDate } from '@/lib/format';
 import { RENEWAL_STATUS_LABELS, type AgreementHistoryRow } from '@/lib/types';
 
 /**
@@ -77,10 +77,7 @@ export function LeaseHistoryPanel({
                     </p>
                     <p className="numeric mt-0.5 text-sm text-ink-muted">{term}</p>
                   </div>
-                  <span className="numeric font-medium text-ink">
-                    {formatMoney(row.rent_amount)}
-                    <span className="text-sm font-normal text-ink-subtle"> a month</span>
-                  </span>
+
                 </div>
 
                 {/*

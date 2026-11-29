@@ -30,20 +30,20 @@ insert into public.tenants (id, name, phone) values
   ('c2000000-0000-0000-0000-0000000000d2', 'T2', '+919990002002'),
   ('c2000000-0000-0000-0000-0000000000d3', 'T3', '+919990002003'),
   ('c2000000-0000-0000-0000-0000000000d4', 'T4', '+919990002004');
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day, start_date, end_date, status)
+insert into public.leases (id, unit_id, tenant_id, due_day, start_date, end_date, status)
 values
   ('d2000000-0000-0000-0000-0000000000d1', 'b2000000-0000-0000-0000-0000000000d1',
-   'c2000000-0000-0000-0000-0000000000d1', 50000, 5, '2025-10-01', '2027-12-31', 'active'),
+   'c2000000-0000-0000-0000-0000000000d1', 5, '2025-10-01', '2027-12-31', 'active'),
   ('d2000000-0000-0000-0000-0000000000d2', 'b2000000-0000-0000-0000-0000000000d2',
-   'c2000000-0000-0000-0000-0000000000d2', 50000, 5, '2025-10-01',
+   'c2000000-0000-0000-0000-0000000000d2', 5, '2025-10-01',
    (date_trunc('month', (now() at time zone 'Asia/Kolkata')::date) + interval '2 months' - interval '1 day')::date,
    'active'),
   ('d2000000-0000-0000-0000-0000000000d3', 'b2000000-0000-0000-0000-0000000000d3',
-   'c2000000-0000-0000-0000-0000000000d3', 50000, 5, '2025-10-01', '2027-12-31', 'active'),
+   'c2000000-0000-0000-0000-0000000000d3', 5, '2025-10-01', '2027-12-31', 'active'),
   -- Its own lease, because this block ends it and the renewal block below still
   -- needs an agreement it can renew.
   ('d2000000-0000-0000-0000-0000000000d4', 'b2000000-0000-0000-0000-0000000000d4',
-   'c2000000-0000-0000-0000-0000000000d4', 50000, 5, '2025-10-01', '2027-12-31', 'active');
+   'c2000000-0000-0000-0000-0000000000d4', 5, '2025-10-01', '2027-12-31', 'active');
 
 
 \echo ''
@@ -174,12 +174,15 @@ begin
      set status = 'ended', end_date = (v_month + 1)
    where id = 'd2000000-0000-0000-0000-0000000000d4';
 
-  delete from public.rent_dues where lease_id = 'd2000000-0000-0000-0000-0000000000d4'
+  -- Both statements read rent_periods. Generation has written there since
+  -- 20260822000500, so clearing rent_dues would leave the reminder standing and
+  -- counting rent_dues would report 0 however generation behaved.
+  delete from public.rent_periods where lease_id = 'd2000000-0000-0000-0000-0000000000d4'
     and period_start = v_month;
 
   perform public.generate_rent_dues((v_due + 5)::date);
 
-  select count(*) into v_n from public.rent_dues
+  select count(*) into v_n from public.rent_periods
    where lease_id = 'd2000000-0000-0000-0000-0000000000d4' and period_start = v_month;
   perform public._assert_num('no rent is raised against a tenant who has left', v_n, 0);
 
@@ -217,14 +220,14 @@ begin
   -- asking on the 1st correctly creates nothing and would have proved nothing.
   perform public.generate_rent_dues((v_next + 9)::date);
 
-  select count(*) into v_rows from public.rent_dues
-   where kind = 'rent' and period_start = v_next
+  select count(*) into v_rows from public.rent_periods
+   where period_start = v_next
      and lease_id in ('d2000000-0000-0000-0000-0000000000d2', v_new);
   perform public._assert_num('a month inside the old term is billed exactly once', v_rows, 1);
 
   perform public._assert('and it is billed on the agreement that covers it',
-    (select lease_id = 'd2000000-0000-0000-0000-0000000000d2' from public.rent_dues
-      where kind = 'rent' and period_start = v_next
+    (select lease_id = 'd2000000-0000-0000-0000-0000000000d2' from public.rent_periods
+      where period_start = v_next
         and lease_id in ('d2000000-0000-0000-0000-0000000000d2', v_new)));
 end $$;
 
@@ -241,26 +244,64 @@ begin
   perform public.generate_rent_dues();
 
   perform public._assert_num('this month is billed once on the original agreement',
-    (select count(*) from public.rent_dues
+    (select count(*) from public.rent_periods
       where lease_id = 'd2000000-0000-0000-0000-0000000000d1'
-        and kind = 'rent' and period_start = v_month), 1);
+        and period_start = v_month), 1);
 
   v_b := public.renew_lease('d2000000-0000-0000-0000-0000000000d1'::uuid,
                             (v_month + 14)::date, null, 54000::numeric);
   v_c := public.renew_lease(v_b, (v_month + 20)::date, null, 56000::numeric);
 
   perform public._assert_num('the middle agreement was never billed',
-    (select count(*) from public.rent_dues where lease_id = v_b and kind = 'rent'), 0);
+    (select count(*) from public.rent_periods where lease_id = v_b), 0);
 
   perform public._assert('the floor survives an unbilled agreement in the chain',
     public.lease_predecessor_floor(v_c) is not null);
 
   perform public.generate_rent_dues();
 
-  select count(*) into v_rows from public.rent_dues
-   where kind = 'rent' and period_start = v_month
+  select count(*) into v_rows from public.rent_periods
+   where period_start = v_month
      and lease_id in ('d2000000-0000-0000-0000-0000000000d1', v_b, v_c);
   perform public._assert_num('and the month is still billed exactly once', v_rows, 1);
+end $$;
+
+
+\echo ''
+\echo '=== a changeover month is raised once, however the runs fall ======'
+do $$
+declare
+  v_old uuid; v_new uuid; c record;
+begin
+  for c in select * from (values
+      ('one run reaches both due days',      20, null::int, '2026-06-20'::date, null::date, 'old'),
+      ('a catch-up run after missed nights',  5, null,      '2026-06-20',       null,       'old'),
+      ('the replacement falls due first',    25, 10,        '2026-06-15',       '2026-06-25', 'new')
+    ) as t(label, due_day, new_due_day, run_1, run_2, owner)
+  loop
+    v_old := public._mk_lease('CO ' || c.due_day, 50000, c.due_day);
+    update public.leases set start_date = '2026-01-01' where id = v_old;
+    insert into public.lease_charges (lease_id, name, category, amount, start_month)
+    values (v_old, 'CAM', 'cam', 2000, '2026-01-01');
+    perform public._mk_period(v_old, '2026-05-01');
+    v_new := public.renew_lease(v_old, '2026-06-15', null, null, c.new_due_day);
+
+    perform public.generate_rent_dues(c.run_1);
+    if c.run_2 is not null then
+      perform public.generate_rent_dues(c.run_2);
+    end if;
+
+    perform public._assert_num(c.label || ': June has one reminder across the chain',
+      (select count(*) from public.rent_periods
+        where lease_id in (v_old, v_new) and period_start = '2026-06-01'), 1);
+    perform public._assert(c.label || ': on the ' || c.owner || ' agreement',
+      exists (select 1 from public.rent_periods
+               where lease_id = case c.owner when 'old' then v_old else v_new end
+                 and period_start = '2026-06-01'));
+    perform public._assert_num(c.label || ': and June CAM is raised once',
+      (select coalesce(sum(amount), 0) from public.rent_dues
+        where lease_id in (v_old, v_new) and period_start = '2026-06-01' and label = 'CAM'), 2000);
+  end loop;
 end $$;
 
 

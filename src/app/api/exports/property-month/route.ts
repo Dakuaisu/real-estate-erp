@@ -68,7 +68,13 @@ const COLUMNS: Column[] = [
   { header: 'Units used', width: 11, format: UNITS, value: (r) => num(r.units_consumed) },
   { header: 'Rate per unit', width: 12, format: MONEY, value: (r) => num(r.rate_per_unit) },
   { header: 'Electricity', width: 13, format: MONEY, value: (r) => num(r.electricity_amount) },
-  { header: 'Rent', width: 13, format: MONEY, value: (r) => num(r.rent_amount) },
+  // A tick, not a figure — this system does not hold what rent is worth.
+  // Blank means no rent month was raised for that unit.
+  {
+    header: 'Rent received',
+    width: 14,
+    value: (r) => (r.rent_received == null ? '' : r.rent_received ? 'Yes' : 'No'),
+  },
   { header: 'Other charges', width: 13, format: MONEY, value: (r) => num(r.other_charges) },
   { header: 'Month total', width: 13, format: MONEY, value: (r) => num(r.month_total) },
   { header: 'Pending before', width: 14, format: MONEY, value: (r) => num(r.pending_before) },

@@ -44,6 +44,26 @@ const NAV: NavItem[] = [
 const SHORT_LABELS: Record<string, string> = { '/': 'Follow up' };
 
 const RoleContext = createContext<AppRole | null>(null);
+const UserIdContext = createContext<string | null>(null);
+
+/**
+ * The signed-in user's id.
+ *
+ * Separate from useRole() on purpose. The role hooks below mirror role-level
+ * policies and are deliberately role-ONLY — they are shared with the property
+ * screens, and widening one to carry per-record scope would change behaviour
+ * somewhere nobody was looking. Some policies are not role-level though:
+ * tenants_update is `created_by = auth.uid() or can_access_tenant(id)`, and the
+ * first half cannot be evaluated without knowing who is asking.
+ *
+ * Same caveat as useRole(): presentation only. Hiding a control is not access
+ * control, and every write it guards is independently judged by RLS.
+ */
+export function useUserId(): string {
+  const id = useContext(UserIdContext);
+  if (!id) throw new Error('useUserId must be used inside AppShell.');
+  return id;
+}
 
 /**
  * The signed-in user's role, for deciding which controls to render.
@@ -99,6 +119,24 @@ export function useCanRecordReadings(): boolean {
   return role === 'owner_admin' || role === 'property_manager';
 }
 
+/**
+ * May tick a rent month as received.
+ *
+ * Deliberately its own hook rather than a reuse of useCanLogPayments, even
+ * though the two roles are identical today. They answer to different rules —
+ * payments to payments_insert, this to enforce_rent_period_scope — and the tick
+ * has a restriction payments do not: un-ticking is owner-only, because it erases
+ * a record of somebody saying the money arrived. Sharing a hook would make the
+ * next change to either rule silently wrong in the other place.
+ *
+ * The accountant is excluded here for the usual reason: portfolio-wide sight,
+ * no writes, so the button would only ever produce a permission error.
+ */
+export function useCanTickRent(): boolean {
+  const role = useRole();
+  return role === 'owner_admin' || role === 'property_manager';
+}
+
 function isActive(pathname: string, href: string) {
   return href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
 }
@@ -115,10 +153,12 @@ function initials(name: string) {
 export function AppShell({
   role,
   name,
+  userId,
   children,
 }: {
   role: AppRole;
   name: string;
+  userId: string;
   children: ReactNode;
 }) {
   const pathname = usePathname();
@@ -138,6 +178,7 @@ export function AppShell({
 
   return (
     <RoleContext.Provider value={role}>
+      <UserIdContext.Provider value={userId}>
       <a href="#main" className="skip-link">
         Skip to content
       </a>
@@ -169,6 +210,7 @@ export function AppShell({
 
         <BottomNav items={bottomItems} pathname={pathname} />
       </div>
+      </UserIdContext.Provider>
     </RoleContext.Provider>
   );
 }

@@ -8,7 +8,6 @@ import { DUE_KIND_LABELS, type LeaseBalance, type LeaseBalancePeriod } from '@/l
  * Deliberately short. This sits under the month in a narrow column, and the
  * meter numbers themselves are one line away in the Electricity panel on the
  * lease, so repeating them here only costs three extra wrapped lines per row.
- * Rent needs no explanation at all: the figure is the agreed rent.
  */
 function lineDetail(period: LeaseBalancePeriod): string {
   // A charge is only meaningful under its own name. "Charge" tells a tenant
@@ -48,7 +47,7 @@ export function BalanceBreakdown({
   if (balance.periods.length === 0) {
     return (
       <p className="rounded-control border border-line bg-sunken px-3 py-2.5 text-sm text-ink-muted">
-        No rent periods have been created for this lease yet.
+        No electricity or charges have been raised for this lease yet.
       </p>
     );
   }
@@ -64,7 +63,7 @@ export function BalanceBreakdown({
       */}
       {omitted > 0 ? (
         <p className="rounded-control border border-line bg-sunken px-3 py-2 text-sm text-ink-muted">
-          Showing the most recent {balance.periods.length} months. {omitted} earlier{' '}
+          Showing the most recent {balance.periods.length} entries. {omitted} earlier{' '}
           {omitted === 1 ? 'entry is' : 'entries are'} not shown, but the total below still
           includes {omitted === 1 ? 'it' : 'them'}.
         </p>
@@ -96,7 +95,7 @@ export function BalanceBreakdown({
                   columns and the electricity sub-label wraps to four lines. */}
               <Th className="min-w-[9.5rem]">Month</Th>
               <Th className="whitespace-nowrap">Was due</Th>
-              <Th align="right">Rent</Th>
+              <Th align="right">Billed</Th>
               <Th align="right">Received</Th>
               <Th align="right">Still due</Th>
               <Th>Status</Th>
@@ -149,7 +148,7 @@ export function BalanceBreakdown({
       {balance.credit > 0 ? (
         <SuccessNote>
           <span className="font-semibold">{formatMoney(balance.credit)} paid in advance.</span> It
-          will be used automatically against next month&apos;s rent — nothing to do.
+          will be used against future electricity and charges on this agreement.
         </SuccessNote>
       ) : null}
     </div>

@@ -50,20 +50,20 @@ begin
   -- No start date and nothing billed yet: there is no fact that says when this
   -- tenancy began, so catch-up refuses to guess and bills the current month
   -- only. This is the pre-catch-up behaviour, kept deliberately.
-  select count(*) into v_n from public.rent_dues where lease_id = v_unbounded;
+  select count(*) into v_n from public.rent_periods where lease_id = v_unbounded;
   perform public._assert_num('a lease with no dates bills the current month only', v_n, 1);
 
-  select count(*) into v_n from public.rent_dues where lease_id = v_future;
+  select count(*) into v_n from public.rent_periods where lease_id = v_future;
   perform public._assert_num('a tenancy that has not started raises nothing', v_n, 0);
 
   -- The agreement ran to 31 March, so March's rent was genuinely owed and
   -- catch-up raises it. What must NOT happen is anything after the term.
   select string_agg(period_start::text, ',' order by period_start) into v_months
-  from public.rent_dues where lease_id = v_expired;
+  from public.rent_periods where lease_id = v_expired;
   perform public._assert_text('an expired agreement bills its last live month and stops',
     v_months, '2026-03-01');
 
-  select count(*) into v_n from public.rent_dues
+  select count(*) into v_n from public.rent_periods
    where lease_id = v_expired and period_start > '2026-03-01';
   perform public._assert_num('and nothing at all after the term ends', v_n, 0);
 
@@ -71,13 +71,13 @@ begin
   -- window whose due date has passed is raised. Before catch-up existed this
   -- was one row, and the other three months were silently never owed.
   select string_agg(period_start::text, ',' order by period_start) into v_months
-  from public.rent_dues where lease_id = v_interm;
+  from public.rent_periods where lease_id = v_interm;
   perform public._assert_text('a lease inside its term is caught up across the window',
     v_months, '2026-03-01,2026-04-01,2026-05-01,2026-06-01');
 
   -- Idempotency survives the change.
   perform public.generate_rent_dues('2026-06-05');
-  select count(*) into v_n from public.rent_dues where lease_id = v_interm;
+  select count(*) into v_n from public.rent_periods where lease_id = v_interm;
   perform public._assert_num('re-running the job changes nothing', v_n, 4);
 end $$;
 
@@ -95,19 +95,19 @@ begin
 
   -- Before the due day: nothing. Billing early is its own bug.
   perform public.generate_rent_dues('2026-06-03');
-  select count(*) into v_n from public.rent_dues where lease_id = v_lease;
+  select count(*) into v_n from public.rent_periods where lease_id = v_lease;
   perform public._assert_num('nothing is raised before the due day', v_n, 0);
 
   -- The night of the 5th is missed. The 7th picks it up. This is the assertion
   -- the whole migration exists for: before it, this was 0 and stayed 0 forever.
   perform public.generate_rent_dues('2026-06-07');
-  select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and kind = 'rent' and period_start = '2026-06-01';
+  select count(*) into v_n from public.rent_periods
+   where lease_id = v_lease and period_start = '2026-06-01';
   perform public._assert_num('a missed due day is caught up the next run', v_n, 1);
 
   perform public.generate_rent_dues('2026-06-08');
   perform public.generate_rent_dues('2026-06-30');
-  select count(*) into v_n from public.rent_dues where lease_id = v_lease;
+  select count(*) into v_n from public.rent_periods where lease_id = v_lease;
   perform public._assert_num('and running again does not bill it twice', v_n, 1);
 end $$;
 
@@ -121,8 +121,8 @@ begin
   v_lease := public._mk_lease('CU2', 20000, 30);
   update public.leases set start_date = '2026-06-01' where id = v_lease;
   perform public.generate_rent_dues('2026-07-01');
-  select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and kind = 'rent' and period_start = '2026-06-01';
+  select count(*) into v_n from public.rent_periods
+   where lease_id = v_lease and period_start = '2026-06-01';
   perform public._assert_num('a miss across a month end is still caught', v_n, 1);
 end $$;
 
@@ -135,11 +135,15 @@ begin
   -- behind that period and raise the same months again.
   v_lease := public._mk_lease('CU3', 20000, 5);
   update public.leases set start_date = '2024-01-01' where id = v_lease;
-  perform public._mk_due(v_lease, '2026-06-01', 45000);   -- opening arrears
+  -- The opening period is a REMINDER now. Rent has carried no amount since
+  -- 20260822000800, and lease_billing_anchor reads rent_periods — so seeding
+  -- rent_dues here leaves the anchor null and catch-up reaches back to March,
+  -- which is exactly what this block forbids.
+  perform public._mk_period(v_lease, '2026-06-01');       -- opening period
 
   perform public.generate_rent_dues('2026-06-07');
   select string_agg(period_start::text, ',' order by period_start) into v_months
-  from public.rent_dues where lease_id = v_lease and kind = 'rent';
+  from public.rent_periods where lease_id = v_lease;
   perform public._assert_text('catch-up never reaches behind the first billed month',
     v_months, '2026-06-01');
 
@@ -147,7 +151,7 @@ begin
   -- decision rather than an inference.
   perform public.generate_rent_dues('2026-06-07', 3, '2026-04-01');
   select string_agg(period_start::text, ',' order by period_start) into v_months
-  from public.rent_dues where lease_id = v_lease and kind = 'rent';
+  from public.rent_periods where lease_id = v_lease;
   perform public._assert_text('an explicit p_from backfills anyway',
     v_months, '2026-04-01,2026-05-01,2026-06-01');
 end $$;
@@ -177,75 +181,102 @@ end $$;
 do $$
 declare
   v_lease uuid; v_cam uuid; v_park uuid;
-  v_n int; v_amt numeric; v_bal jsonb; v_june jsonb; v_future date;
+  v_n int; v_amt numeric; v_bal jsonb; v_lines jsonb; v_future date;
+  -- Every month here derives from the real current month, the only month the
+  -- charge trigger raises for. v_month is last month: the first run raises its
+  -- reminder, and only a generation run can put charges on it.
+  v_base  date := date_trunc('month', current_date)::date;
+  v_start date := (v_base - interval '1 year')::date;
+  v_month date := (v_base - interval '1 month')::date;
 begin
   v_lease := public._mk_lease('C1', 50000, 5);
-  update public.leases set start_date = '2026-01-01' where id = v_lease;
+  update public.leases set start_date = v_start where id = v_lease;
 
   -- This month has been billed, so a charge added now belongs on it.
-  perform public.generate_rent_dues((date_trunc('month', current_date) + interval '4 days')::date);
+  perform public.generate_rent_dues((v_base + interval '4 days')::date);
 
   -- Added part-way through a month that has already begun: it must appear for
   -- that month now, not silently wait for the next generation run.
   insert into public.lease_charges (lease_id, name, category, amount, start_month)
-  values (v_lease, 'CAM', 'cam', 18000, '2026-01-01')
+  values (v_lease, 'CAM', 'cam', 18000, v_start)
   returning id into v_cam;
 
   select count(*) into v_n from public.rent_dues
    where lease_id = v_lease and kind = 'charge' and label = 'CAM'
-     and period_start = date_trunc('month', current_date)::date;
+     and period_start = v_base;
   perform public._assert_num('a new recurring charge applies from this month', v_n, 1);
 
   -- The current month, not the back-dated start month. Raising one lonely
-  -- January line and nothing in between would be worse than raising nothing.
+  -- start-month line and nothing in between would be worse than raising nothing.
   select count(*) into v_n from public.rent_dues
    where lease_id = v_lease and label = 'CAM';
   perform public._assert_num('and does not back-fill a single stray month', v_n, 1);
 
   select amount into v_amt from public.rent_dues
    where lease_id = v_lease and kind = 'charge' and label = 'CAM'
-     and period_start = date_trunc('month', current_date)::date;
+     and period_start = v_base;
   perform public._assert_num('at the amount on the rule', v_amt, 18000);
 
   perform public._assert_denied('two rules cannot share a name on one lease', format($q$
     insert into public.lease_charges (lease_id, name, amount, start_month)
-    values (%L, 'CAM', 1, '2026-01-01')
-  $q$, v_lease));
+    values (%L, 'CAM', 1, %L)
+  $q$, v_lease, v_start));
 
   insert into public.lease_charges (lease_id, name, category, amount, start_month)
-  values (v_lease, 'Parking', 'parking', 4000, '2026-01-01')
+  values (v_lease, 'Parking', 'parking', 4000, v_start)
   returning id into v_park;
 
-  perform public.generate_rent_dues('2026-06-05');
+  perform public.generate_rent_dues((v_month + interval '4 days')::date);
 
+  -- "The month" is two tables now: the reminder, and the charge lines raised
+  -- beside it. Both are asserted, because counting only rent_dues would still
+  -- read 2 on a night generation never ran.
   select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and period_start = '2026-06-01';
-  perform public._assert_num('a generated month carries rent and both charges', v_n, 3);
+   where lease_id = v_lease and period_start = v_month;
+  perform public._assert_num('a generated month carries both charges', v_n, 2);
+  perform public._assert_num('and the rent reminder it hangs off',
+    (select count(*) from public.rent_periods
+      where lease_id = v_lease and period_start = v_month), 1);
 
   -- Re-running must not duplicate the charge lines either.
-  perform public.generate_rent_dues('2026-06-05');
+  perform public.generate_rent_dues((v_month + interval '4 days')::date);
   select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and period_start = '2026-06-01';
-  perform public._assert_num('charge lines are idempotent too', v_n, 3);
+   where lease_id = v_lease and period_start = v_month;
+  perform public._assert_num('charge lines are idempotent too', v_n, 2);
+  perform public._assert_num('and the reminder is not raised twice either',
+    (select count(*) from public.rent_periods
+      where lease_id = v_lease and period_start = v_month), 1);
 
   -- Order within a month: rent, then electricity, then charges by name.
   insert into public.electricity_readings
     (lease_id, period_start, period_end, opening_reading, closing_reading, rate_per_unit)
-  values (v_lease, '2026-06-01', '2026-06-30', 0, 100, 10);
+  values (v_lease, v_month, (v_month + interval '1 month' - interval '1 day')::date, 0, 100, 10);
 
   -- Scoped to one month on purpose. The lease now carries several months (rent
   -- generation catches up across a window since 20260804000100), and the claim
   -- being tested is about the order WITHIN a month, not about which month
   -- happens to come first in the ledger.
-  v_bal := public.get_lease_balance(v_lease, '2026-07-30', null);
-  select coalesce(jsonb_agg(p order by ord), '[]'::jsonb) into v_june
+  v_bal := public.get_lease_balance(v_lease, (v_month + interval '1 month' + interval '29 days')::date, null);
+  select coalesce(jsonb_agg(p order by ord), '[]'::jsonb) into v_lines
   from jsonb_array_elements(v_bal->'periods') with ordinality as t(p, ord)
-  where p->>'period_start' = '2026-06-01';
+  where p->>'period_start' = v_month::text;
 
-  perform public._assert_text('rent is first',        (v_june->0)->>'kind',  'rent');
-  perform public._assert_text('electricity is second',(v_june->1)->>'kind',  'electricity');
-  perform public._assert_text('CAM is third',         (v_june->2)->>'label', 'CAM');
-  perform public._assert_text('Parking is fourth',    (v_june->3)->>'label', 'Parking');
+  perform public._assert_text('electricity is first', (v_lines->0)->>'kind',  'electricity');
+  perform public._assert_text('CAM is second',        (v_lines->1)->>'label', 'CAM');
+  perform public._assert_text('Parking is third',     (v_lines->2)->>'label', 'Parking');
+
+  -- Rent used to head this list. It carries no amount since 20260822000800, so
+  -- it is not in the balance at all and cannot be asserted from a fixture any
+  -- more. The DECLARATION ORDER of due_kind is still the FIFO tie-break though,
+  -- and simply deleting the line above would leave that unguarded — a value
+  -- added in the wrong position silently re-orders how every part payment in
+  -- the portfolio settles, with no error anywhere. Assert it directly, which is
+  -- a stronger guard than inferring it from one lease's ledger.
+  perform public._assert_text('due_kind declaration order is unchanged',
+    (select string_agg(e.enumlabel, ',' order by e.enumsortorder)
+       from pg_enum e join pg_type t on t.oid = e.enumtypid
+      where t.typname = 'due_kind'),
+    'rent,electricity,charge');
 
   -- Stopping a charge stops it recurring, and leaves what it already raised.
   -- Checked against a month nothing has touched yet: the current month already
@@ -257,7 +288,7 @@ begin
   -- sitting in it and the suite went red on the hour rather than on a change.
   -- "A month nothing has touched yet" is a relative idea and has to be spelled
   -- as one.
-  v_future := (date_trunc('month', current_date) + interval '2 months')::date;
+  v_future := (v_base + interval '2 months')::date;
 
   update public.lease_charges set active = false where id = v_park;
   perform public.generate_rent_dues((v_future + interval '4 days')::date);
@@ -268,15 +299,20 @@ begin
 
   -- The rent for that month is still raised, so the assertion above is about the
   -- charge having stopped rather than about the job not having run.
-  select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and period_start = v_future and kind = 'rent';
+  select count(*) into v_n from public.rent_periods
+   where lease_id = v_lease and period_start = v_future;
   perform public._assert_num('but the month itself was generated', v_n, 1);
 
+  -- v_future, not a written-down month, and for the reason the comment above
+  -- gives: this is the CONTRAST to the Parking assertion directly above it, so
+  -- it has to look at the same month. Naming 2026-08-01 stopped being that
+  -- month once the current month passed it, and the assertion then proved
+  -- nothing about whether an unstopped charge carries on.
   select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and period_start = '2026-08-01' and label = 'CAM';
+   where lease_id = v_lease and period_start = v_future and label = 'CAM';
   perform public._assert_num('while the others carry on', v_n, 1);
   select count(*) into v_n from public.rent_dues
-   where lease_id = v_lease and period_start = '2026-06-01' and label = 'Parking';
+   where lease_id = v_lease and period_start = v_month and label = 'Parking';
   perform public._assert_num('but the month it already raised stands', v_n, 1);
 
   -- Deleting the rule keeps the debt and keeps the line readable.
@@ -454,7 +490,12 @@ begin
   select * into v_row from public.leases where id = v_new;
   perform public._assert('it points back at the one it replaces',
     v_row.renewed_from_lease_id = v_old);
-  perform public._assert_num('with the new rent', v_row.rent_amount, 44000);
+  -- The 44000 passed above is inert: since 20260822000600 the successor records
+  -- no rent, because this system holds none anywhere. p_rent_amount survives in
+  -- the signature only so that existing callers keep resolving; see that
+  -- migration's note. The due day is what the successor really takes from the
+  -- call, so that is what is worth asserting.
+  perform public._assert_num('with the due day it was given', v_row.due_day, 5);
   perform public._assert('and is active', v_row.status = 'active');
   -- A fresh agreement needs registering again; inheriting the old number would
   -- claim a registration that does not exist.
@@ -485,7 +526,7 @@ begin
 
   -- The closed agreement must not keep billing.
   perform public.generate_rent_dues('2026-08-05');
-  select count(*) into v_n from public.rent_dues
+  select count(*) into v_n from public.rent_periods
    where lease_id = v_old and period_start = '2026-08-01';
   perform public._assert_num('a renewed agreement stops generating rent', v_n, 0);
 
@@ -516,14 +557,14 @@ begin
   -- Reachable from the UI, not just the API: the unit dropdown on the new-lease
   -- form lists every unit the caller can see, occupied or not.
   perform public._assert_denied('a second active agreement on the unit is refused', format($q$
-    insert into public.leases (unit_id, tenant_id, rent_amount, due_day, status)
-    values (%L, %L, 45000, 5, 'active')
+    insert into public.leases (unit_id, tenant_id, due_day, status)
+    values (%L, %L, 5, 'active')
   $q$, v_unit, v_other));
 
   -- Only ACTIVE ones are exclusive. Ended agreements pile up on a unit forever —
   -- that pile is the agreement history, and constraining it would delete the past.
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day, status, start_date, end_date)
-  values (v_unit, v_other, 45000, 5, 'ended', '2025-01-01', '2025-12-31');
+  insert into public.leases (unit_id, tenant_id, due_day, status, start_date, end_date)
+  values (v_unit, v_other, 5, 'ended', '2025-01-01', '2025-12-31');
   select count(*) into v_n from public.leases where unit_id = v_unit;
   perform public._assert_num('ended agreements are unconstrained', v_n, 2);
 
@@ -608,16 +649,16 @@ begin
   insert into public.units (property_id, label) values (v_prop, 'C-Notice') returning id into v_notice;
   insert into public.units (property_id, label) values (v_prop, 'D-Maint') returning id into v_maint;
 
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values (v_occupied, v_tenant, 10000, 5);
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values (v_occupied, v_tenant, 5);
 
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day, notice_given_on, notice_period_days)
-  values (v_notice, v_tenant, 10000, 5, current_date - 10, 60);
+  insert into public.leases (unit_id, tenant_id, due_day, notice_given_on, notice_period_days)
+  values (v_notice, v_tenant, 5, current_date - 10, 60);
 
   -- Under maintenance AND tenanted: the deliberate state wins, because somebody
   -- set it on purpose and needs to see it.
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values (v_maint, v_tenant, 10000, 5);
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values (v_maint, v_tenant, 5);
   update public.units set availability = 'under_maintenance' where id = v_maint;
 
   select d.status into v_status from public.get_unit_directory(v_prop) d where d.unit_id = v_vacant;
@@ -699,11 +740,24 @@ insert into public.units (id, property_id, label) values
   ('bbbbbbbb-0000-0000-0000-0000000000a1', 'aaaaaaaa-0000-0000-0000-0000000000a1', 'Flat 1');
 insert into public.tenants (id, name, phone) values
   ('cccccccc-0000-0000-0000-0000000000a1', 'Scope Tenant', '+919812300021');
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day) values
+insert into public.leases (id, unit_id, tenant_id, due_day) values
   ('dddddddd-0000-0000-0000-0000000000a1', 'bbbbbbbb-0000-0000-0000-0000000000a1',
-   'cccccccc-0000-0000-0000-0000000000a1', 30000, 5);
+   'cccccccc-0000-0000-0000-0000000000a1', 5);
 insert into public.property_assignments (user_id, property_id) values
   ('33333333-3333-3333-3333-333333333333', 'aaaaaaaa-0000-0000-0000-0000000000a1');
+
+-- Two reminders on the scope lease, seeded here as the table owner because that
+-- is the one caller enforce_rent_period_scope waves through unconditionally (no
+-- request role — pg_cron, the migration runner, generation). One unticked for
+-- the manager to tick, one already ticked for them to fail to un-tick.
+insert into public.rent_periods (id, lease_id, period_start, period_end, due_date) values
+  ('eeeeeeee-0000-0000-0000-0000000000a1', 'dddddddd-0000-0000-0000-0000000000a1',
+   '2026-06-01', '2026-06-30', '2026-06-05');
+insert into public.rent_periods
+  (id, lease_id, period_start, period_end, due_date, settled_at, settled_by) values
+  ('eeeeeeee-0000-0000-0000-0000000000a2', 'dddddddd-0000-0000-0000-0000000000a1',
+   '2026-07-01', '2026-07-31', '2026-07-05', now(),
+   '11111111-1111-1111-1111-111111111111');
 
 set local role authenticated;
 do $$ begin perform set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true); end $$;
@@ -717,10 +771,76 @@ begin
   $q$, 1);
 
   -- Charges yes, rent no: fabricating rent is rewriting the tenancy.
-  perform public._assert_denied('a manager cannot fabricate a rent period', $q$
+  --
+  -- Both tables, because the refusals come from two different places and only
+  -- one of them is where rent lives now. The rent_dues rule is an RLS policy and
+  -- still worth holding — kind='rent' remains a writable shape — but a rent
+  -- MONTH is a rent_periods row since 20260822000500, and that refusal comes
+  -- from enforce_rent_period_scope instead. Keeping only the first would leave
+  -- the real door unguarded.
+  perform public._assert_denied('a manager cannot raise a rent-kind due', $q$
     insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind)
     values ('dddddddd-0000-0000-0000-0000000000a1', '2026-05-01', '2026-05-31',
             '2026-05-05', 30000, 'rent')
+  $q$);
+
+  perform public._assert_denied('a manager cannot fabricate a rent period', $q$
+    insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+    values ('dddddddd-0000-0000-0000-0000000000a1', '2026-05-01', '2026-05-31', '2026-05-05')
+  $q$);
+
+  -- The rent reminder: a manager may say the money arrived, and may say nothing
+  -- else about it. Every one of these is enforce_rent_period_scope rather than a
+  -- policy — RLS admits the manager to the row, so without the trigger all four
+  -- would succeed.
+  -- Sent with a wrong clock on purpose: the stored time must not be it.
+  perform public._assert_rows('a manager can tick a rent reminder', $q$
+    update public.rent_periods set settled_at = '2020-01-01 00:00+05:30'
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a1'
+  $q$, 1);
+
+  perform public._assert('and the tick is filed under them',
+    (select settled_by = '33333333-3333-3333-3333-333333333333'
+       from public.rent_periods where id = 'eeeeeeee-0000-0000-0000-0000000000a1'));
+
+  perform public._assert('and dated by the database, not by the clock that sent it',
+    (select settled_at = now()
+       from public.rent_periods where id = 'eeeeeeee-0000-0000-0000-0000000000a1'));
+
+  perform public._assert_denied('a manager cannot un-tick a settled month', $q$
+    update public.rent_periods set settled_at = null
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a2'
+  $q$);
+
+  begin
+    update public.rent_periods set settled_at = settled_at - interval '1 day'
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a2';
+    perform public._assert('a manager cannot re-date a tick', false, 'the update was allowed');
+  exception when insufficient_privilege then
+    perform public._assert('a manager cannot re-date a tick', true);
+  end;
+
+  begin
+    update public.rent_periods set settled_by = '33333333-3333-3333-3333-333333333333'
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a2';
+    perform public._assert('a manager cannot re-file a tick under somebody else', false,
+      'the update was allowed');
+  exception when insufficient_privilege then
+    perform public._assert('a manager cannot re-file a tick under somebody else', true);
+  end;
+
+  perform public._assert_rows('a manager can still annotate a ticked month', $q$
+    update public.rent_periods set note = 'Paid in two parts'
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a2'
+  $q$, 1);
+
+  perform public._assert('and the tick it annotates is unchanged',
+    (select settled_at = now() and settled_by = '11111111-1111-1111-1111-111111111111'
+       from public.rent_periods where id = 'eeeeeeee-0000-0000-0000-0000000000a2'));
+
+  perform public._assert_denied('a manager cannot move a reminder to another month', $q$
+    update public.rent_periods set period_start = '2026-08-01'
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a2'
   $q$);
 
   perform public._assert_rows('a manager can add a recurring charge', $q$
@@ -774,6 +894,19 @@ begin
   perform public._assert_denied('the accountant cannot renew an agreement', $q$
     select public.renew_lease('dddddddd-0000-0000-0000-0000000000a1', '2027-01-01')
   $q$);
+end $$;
+
+do $$ begin perform set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', true); end $$;
+do $$
+begin
+  perform public._assert_rows('the owner can still undo a tick', $q$
+    update public.rent_periods set settled_at = null
+     where id = 'eeeeeeee-0000-0000-0000-0000000000a2'
+  $q$, 1);
+
+  perform public._assert('and undoing it clears who made it',
+    (select settled_by is null
+       from public.rent_periods where id = 'eeeeeeee-0000-0000-0000-0000000000a2'));
 end $$;
 
 reset role;
@@ -850,9 +983,9 @@ insert into public.units (id, property_id, label) values
   ('bbbbbbbb-0000-0000-0000-0000000000b1', 'aaaaaaaa-0000-0000-0000-0000000000b1', 'Flat L');
 insert into public.tenants (id, name, phone) values
   ('cccccccc-0000-0000-0000-0000000000b1', 'Long Tenant', '+919812300088');
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day) values
+insert into public.leases (id, unit_id, tenant_id, due_day) values
   ('dddddddd-0000-0000-0000-0000000000b1', 'bbbbbbbb-0000-0000-0000-0000000000b1',
-   'cccccccc-0000-0000-0000-0000000000b1', 10000, 5);
+   'cccccccc-0000-0000-0000-0000000000b1', 5);
 
 -- Five years of rent, and a payment 1,000 short against each: more history than
 -- anybody reads, which is exactly the case the caps exist for.
@@ -1060,12 +1193,12 @@ begin
   insert into public.tenants (name, phone) values ('Split Two', '+919812300077')
     returning id into v_t;
   insert into public.units (property_id, label) values (v_prop, 'S1');
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values ((select id from public.units where property_id = v_prop and label = 'S1'), v_t, 10000, 5)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values ((select id from public.units where property_id = v_prop and label = 'S1'), v_t, 5)
   returning id into v_l1;
   insert into public.units (property_id, label) values (v_prop, 'S2');
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values ((select id from public.units where property_id = v_prop and label = 'S2'), v_t, 10000, 5)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values ((select id from public.units where property_id = v_prop and label = 'S2'), v_t, 5)
   returning id into v_l2;
 
   perform public._mk_due(v_l1, '2026-06-01', 10000);
@@ -1211,7 +1344,7 @@ begin
   update public.leases
      set start_date = (date_trunc('month', current_date) - interval '1 month')::date
    where id = v_lease;
-  delete from public.rent_dues where lease_id = v_lease;
+  delete from public.rent_periods where lease_id = v_lease;
 
   -- The regression. "Raise it now" checks the caller is the owner in the Server
   -- Action and then calls this with the SERVICE KEY, which Postgres sees as a
@@ -1234,7 +1367,12 @@ begin
   perform public._assert_num('and pressing it again raises nothing further', v_n, 0);
 
   -- pg_cron and the SQL editor carry no request context at all.
-  delete from public.rent_dues where lease_id = v_lease;
+  --
+  -- rent_periods, not rent_dues: the two service-key runs above have already
+  -- raised this month's REMINDER, and generation is idempotent on it. Clearing
+  -- rent_dues leaves that reminder standing, so the run below raises nothing and
+  -- the assertion fails describing a guard that is working perfectly.
+  delete from public.rent_periods where lease_id = v_lease;
   v_n := public.generate_rent_dues(v_as_of);
   perform public._assert('the nightly job still runs with no request context', v_n >= 1);
 end $$;
@@ -1566,7 +1704,7 @@ end $$;
 \echo '=== one tenancy, one August: the mid-month renewal (BUG-001) ======'
 do $$
 declare
-  v_old uuid; v_new uuid; v_aug int; v_total numeric;
+  v_old uuid; v_new uuid; v_aug int;
 begin
   reset role;
   perform set_config('request.jwt.claim.sub', '', true);
@@ -1587,26 +1725,31 @@ begin
   perform public.generate_rent_dues('2026-08-16');
 
   select count(*) into v_aug
-  from public.rent_dues rd
-  where rd.kind = 'rent' and rd.period_start = '2026-08-01'
-    and rd.lease_id in (v_old, v_new);
+  from public.rent_periods rp
+  where rp.period_start = '2026-08-01'
+    and rp.lease_id in (v_old, v_new);
   perform public._assert_num('August is billed exactly once across both agreements', v_aug, 1);
 
-  select coalesce(sum(rd.amount), 0) into v_total
-  from public.rent_dues rd
-  where rd.kind = 'rent' and rd.period_start = '2026-08-01' and rd.lease_id in (v_old, v_new);
-  perform public._assert_num('and at the rent of the agreement that raised it', v_total, 40000);
+  -- WHICH agreement holds it, not at what rent. The amount half of this claim
+  -- cannot be asserted any more and is not merely untested: rent carries no
+  -- figure since 20260822000800, so "at the rent of the agreement that raised
+  -- it" is not a fact the system holds. Ownership is the half that still
+  -- carries the meaning — a month on the wrong agreement is the bug this block
+  -- exists for, and it is visible without a number.
+  perform public._assert('and it stays on the agreement that raised it',
+    (select rp.lease_id = v_old from public.rent_periods rp
+      where rp.period_start = '2026-08-01' and rp.lease_id in (v_old, v_new)));
 
-  -- The month AFTER the renewal is the incoming agreement's, at the new rent.
+  -- The month AFTER the renewal is the incoming agreement's.
   perform public.generate_rent_dues('2026-09-05');
-  select coalesce(sum(rd.amount), 0) into v_total
-  from public.rent_dues rd where rd.lease_id = v_new and rd.kind = 'rent' and rd.period_start = '2026-09-01';
-  perform public._assert_num('September belongs to the renewal, at the new rent', v_total, 44000);
+  perform public._assert('September belongs to the renewal',
+    (select rp.lease_id = v_new from public.rent_periods rp
+      where rp.period_start = '2026-09-01' and rp.lease_id in (v_old, v_new)));
 end $$;
 
 do $$
 declare
-  v_old uuid; v_new uuid; v_amt numeric;
+  v_old uuid; v_new uuid; v_n int;
 begin
   -- The case that must NOT change: a renewal on a month boundary. This is the
   -- only shape the suite exercised before, which is why the overlap bug survived.
@@ -1616,9 +1759,9 @@ begin
   v_new := public.renew_lease(v_old, '2026-07-01', '2027-06-30', 33000, null);
   perform public.generate_rent_dues('2026-07-05');
 
-  select coalesce(sum(rd.amount), 0) into v_amt
-  from public.rent_dues rd where rd.lease_id = v_new and rd.kind = 'rent' and rd.period_start = '2026-07-01';
-  perform public._assert_num('a month-boundary renewal still bills its first month', v_amt, 33000);
+  select count(*) into v_n
+  from public.rent_periods rp where rp.lease_id = v_new and rp.period_start = '2026-07-01';
+  perform public._assert_num('a month-boundary renewal still bills its first month', v_n, 1);
 end $$;
 
 \echo ''
@@ -1635,8 +1778,8 @@ begin
   update public.leases set start_date = '2026-07-20' where id = v_lease;
   perform public.generate_rent_dues('2026-07-26');
 
-  select rd.due_date into v_due from public.rent_dues rd
-   where rd.lease_id = v_lease and rd.kind = 'rent' and rd.period_start = '2026-07-01';
+  select rp.due_date into v_due from public.rent_periods rp
+   where rp.lease_id = v_lease and rp.period_start = '2026-07-01';
   select l.start_date into v_start from public.leases l where l.id = v_lease;
 
   perform public._assert('the first period is still raised', v_due is not null);
@@ -1656,9 +1799,9 @@ begin
   v_lease := public._mk_lease('MMS2', 20000, 25);
   update public.leases set start_date = '2026-07-03' where id = v_lease;
   perform public.generate_rent_dues('2026-07-26');
-  select count(*) into v_n from public.rent_dues rd
-   where rd.lease_id = v_lease and rd.kind = 'rent'
-     and rd.period_start = '2026-07-01' and rd.due_date = '2026-07-25';
+  select count(*) into v_n from public.rent_periods rp
+   where rp.lease_id = v_lease
+     and rp.period_start = '2026-07-01' and rp.due_date = '2026-07-25';
   perform public._assert_num('a due day after the start is left alone', v_n, 1);
 end $$;
 
@@ -1678,7 +1821,8 @@ begin
    */
   v_lease := public._mk_lease('HLT2', 30000, 5);
   update public.leases set start_date = '2024-01-01' where id = v_lease;
-  perform public._mk_due(v_lease, '2026-06-01', 30000);
+  -- The opening period anchors generation, and the anchor reads rent_periods.
+  perform public._mk_period(v_lease, '2026-06-01');
   perform public.generate_rent_dues('2026-07-05');
   perform public.generate_rent_dues('2026-08-05');
 
@@ -1718,5 +1862,82 @@ begin
   perform public._assert('a real unbilled month is still counted',
     (v_h->>'unbilled_periods')::int >= 1, format('unbilled=%s', v_h->>'unbilled_periods'));
 end $$;
+
+
+\echo ''
+\echo '=== the banner counts exactly what generation then raises ========='
+-- Both are portfolio-wide, so each shape is measured as a difference and rolled
+-- back before the next.
+create function pg_temp.banner(p_as_of date) returns int language plpgsql as $$
+declare v_n int;
+begin
+  set local role authenticated;
+  perform set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', true);
+  v_n := (public.rent_generation_health(p_as_of)->>'unbilled_periods')::int;
+  reset role;
+  perform set_config('request.jwt.claim.sub', '', true);
+  return v_n;
+end $$;
+
+savepoint banner_shapes;
+do $$
+declare v_before int; v_after int; v_lease uuid;
+begin
+  v_before := pg_temp.banner('2026-06-10');
+  perform public._mk_lease('BN1', 30000, 5);
+  v_lease := public._mk_lease('BN2', 30000, 5);
+  update public.leases set start_date = '2026-06-01' where id = v_lease;
+  v_after := pg_temp.banner('2026-06-10');
+  perform public._assert_num('a never-raised agreement with no start date is counted',
+    v_after - v_before, 2);
+  perform public._assert_num('and the count is what generation raises',
+    public.generate_rent_dues('2026-06-10'), v_after);
+end $$;
+rollback to savepoint banner_shapes;
+
+do $$
+declare v_before int; v_after int; v_lease uuid;
+begin
+  v_before := pg_temp.banner('2026-06-20');
+  v_lease := public._mk_lease('BN3', 30000, 5);
+  perform public._mk_period(v_lease, '2026-04-01');
+  v_after := pg_temp.banner('2026-06-20');
+  perform public._assert_num('no start date but raised before: the months it missed are counted',
+    v_after - v_before, 2);
+  perform public._assert_num('and the count is what generation raises',
+    public.generate_rent_dues('2026-06-20'), v_after);
+end $$;
+rollback to savepoint banner_shapes;
+
+do $$
+declare v_before int; v_after int; v_lease uuid;
+begin
+  v_before := pg_temp.banner('2026-06-20');
+  v_lease := public._mk_lease('BN4', 30000, 5);
+  update public.leases set start_date = '2026-01-01' where id = v_lease;
+  perform public._mk_period(v_lease, '2026-05-01');
+  perform public.renew_lease(v_lease, '2026-06-15');
+  v_after := pg_temp.banner('2026-06-20');
+  perform public._assert_num('a changeover month due on both agreements counts once',
+    v_after - v_before, 1);
+  perform public._assert_num('and the count is what generation raises',
+    public.generate_rent_dues('2026-06-20'), v_after);
+end $$;
+rollback to savepoint banner_shapes;
+
+do $$
+declare v_count int; v_lease uuid;
+begin
+  v_lease := public._mk_lease('BN5', 30000, 25);
+  update public.leases set start_date = '2026-01-01' where id = v_lease;
+  perform public._mk_period(v_lease, '2026-05-01');
+  perform public.renew_lease(v_lease, '2026-06-15', null, null, 10);
+  perform public.generate_rent_dues('2026-06-15');
+  v_count := pg_temp.banner('2026-06-25');
+  perform public._assert_num('a month the replacement raised first is not counted against the old agreement',
+    public.generate_rent_dues('2026-06-25'), v_count);
+  perform public._assert_num('so the banner clears', pg_temp.banner('2026-06-25'), 0);
+end $$;
+rollback to savepoint banner_shapes;
 
 rollback;

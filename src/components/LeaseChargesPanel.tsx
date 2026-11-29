@@ -60,6 +60,70 @@ export function LeaseChargesPanel({
   const [error, setError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [amountDraft, setAmountDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  /*
+   * Correcting the amount is an UPDATE, which is why both roles can do it:
+   * ASSUMPTIONS 2.6c draws the line at deleting, not at correcting. Until now
+   * the panel offered no update control at all, so the only way to fix a
+   * mistyped figure was Remove-and-re-add — and Remove is owner-only, which left
+   * a property manager unable to correct their own typing error at all. Worse,
+   * re-adding under the same name is refused by lease_charges_lease_name_uk, so
+   * even an owner had to rename the charge, changing the label on every future
+   * ledger line. errors.ts already told the user to "edit the existing charge";
+   * this is that control.
+   *
+   * Deliberately amount only. The name is the unique key and appears on every
+   * line the rule has already raised; start_month decides what has been billed;
+   * changing either rewrites history rather than correcting a figure.
+   *
+   * Months already raised keep the old amount. raise_new_charge_trg is AFTER
+   * INSERT only (20260731000400_charges.sql:246-249), and generate_rent_dues
+   * reads the rule fresh each month, so an UPDATE reaches months not yet billed
+   * and nothing else. That is the safe half of the failed attempt 2 recorded in
+   * ASSUMPTIONS 5.25 — re-pricing months already raised is what put settled
+   * tenants back into arrears, and this does not do it.
+   */
+  async function saveAmount(charge: LeaseCharge) {
+    const parsed = parsePositiveMoney(amountDraft);
+    if (parsed == null) {
+      setError('Enter the corrected amount as a number greater than zero.');
+      return;
+    }
+    if (parsed === Number(charge.amount)) {
+      setEditing(null);
+      return;
+    }
+
+    setError(null);
+    setSaving(true);
+    const { data: saved, error: updateError } = await createClient()
+      .from('lease_charges')
+      .update({ amount: parsed })
+      .eq('id', charge.id)
+      .select('id')
+      .maybeSingle();
+    setSaving(false);
+
+    if (updateError) {
+      setError(friendlyDbError(updateError.message));
+      return;
+    }
+    /*
+     * A row the UPDATE policy filters out is zero rows, not an error — so
+     * without the select/maybeSingle above and this branch, a refusal would look
+     * exactly like a save and the old figure would reappear on the next refetch
+     * with nothing said. Same shape as the read-failure rule in ASSUMPTIONS 6.11.
+     */
+    if (!saved) {
+      setError('That charge could not be corrected — it is not on a property you manage.');
+      return;
+    }
+    setEditing(null);
+    onChanged();
+  }
 
   async function setActive(charge: LeaseCharge, active: boolean) {
     setError(null);
@@ -215,6 +279,18 @@ export function LeaseChargesPanel({
                       <Button
                         variant="ghost"
                         size="sm"
+                        disabled={editing !== null}
+                        onClick={() => {
+                          setError(null);
+                          setAmountDraft(String(charge.amount));
+                          setEditing(charge.id);
+                        }}
+                      >
+                        Correct amount
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
                         onClick={() => void setActive(charge, !charge.active)}
                       >
                         {charge.active ? 'Stop' : 'Restart'}
@@ -233,6 +309,52 @@ export function LeaseChargesPanel({
                   ) : null}
                 </div>
               </div>
+
+              {editing === charge.id ? (
+                <form
+                  className="mt-3 border-t border-line pt-3"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveAmount(charge);
+                  }}
+                >
+                  <div className="flex flex-wrap items-end gap-3">
+                    <Field label={`Corrected amount for ${charge.name}`} htmlFor={`amt-${charge.id}`}>
+                      <TextInput
+                        id={`amt-${charge.id}`}
+                        inputMode="decimal"
+                        autoFocus
+                        value={amountDraft}
+                        onChange={(event) => setAmountDraft(event.target.value)}
+                      />
+                    </Field>
+                    <div className="flex items-center gap-2 pb-1">
+                      <Button type="submit" size="sm" disabled={saving}>
+                        {saving ? 'Saving…' : 'Save'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={saving}
+                        onClick={() => {
+                          setEditing(null);
+                          setError(null);
+                        }}
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="mt-3">
+                    <InfoNote>
+                      Changing this amount affects future bills only. To correct a bill already
+                      raised, give the owner the lease, month and charge name. Existing bills cannot
+                      be edited in the app; the owner can arrange a database correction.
+                    </InfoNote>
+                  </div>
+                </form>
+              ) : null}
             </li>
           ))}
         </ul>

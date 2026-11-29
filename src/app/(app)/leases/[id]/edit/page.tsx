@@ -26,6 +26,7 @@ import { createClient } from '@/lib/supabase/client';
 import {
   PAID_BY_OPTIONS,
   REGISTRATION_STATUS_OPTIONS,
+  RENEWAL_STATUS_LABELS,
   RENEWAL_STATUS_OPTIONS,
   type PaidBy,
   type RegistrationStatus,
@@ -34,7 +35,6 @@ import {
 
 type LeaseForEdit = {
   id: string;
-  rent_amount: number;
   due_day: number;
   deposit: number | null;
   escalation_terms: { notes?: string } | null;
@@ -62,12 +62,12 @@ type LeaseForEdit = {
 };
 
 const COLUMNS =
-  'id, rent_amount, due_day, deposit, escalation_terms, electricity_rate, start_date, end_date, ' +
+  'id, due_day, deposit, escalation_terms, electricity_rate, start_date, end_date, ' +
   'possession_date, handover_date, notice_period_days, lock_in_months, notice_given_on, ' +
   'renewal_status, renewal_date, termination_reason, registration_status, registration_number, ' +
   'registration_date, stamp_duty_paid_by, utilities_paid_by, brokerage_amount, brokerage_paid_by, ' +
   // properties(id) so a saved edit can invalidate that property's unit list —
-  // this form changes rent_amount, which the unit list renders.
+  // this form no longer changes any rent figure — that left the system on
   'parking_slots, tenants(name), units(label, properties(id))';
 
 /** '' out of a form input means "not set", which in the database is NULL. */
@@ -75,6 +75,7 @@ const orNull = (v: string) => (v.trim() === '' ? null : v.trim());
 // Money and counts both come out of text inputs, so "50,000" has to survive the
 // trip. See parseMoney in lib/format.
 const numOrNull = (v: string) => parseMoney(v);
+const editableRenewalStatuses = RENEWAL_STATUS_OPTIONS.filter(([value]) => value !== 'renewed');
 
 /**
  * Edit the terms of an agreement.
@@ -86,9 +87,7 @@ const numOrNull = (v: string) => parseMoney(v);
  * same reason; the supported route is to end this agreement and create a new one,
  * or to renew it.
  *
- * Changing the rent affects future months only. Months already generated keep the
- * figure they were generated with, which is what makes it safe to enter an
- * escalation as soon as it is agreed rather than on the day it takes effect.
+ * Renewal history is set by renewing an agreement, not by editing terms.
  */
 export default function EditLeasePage() {
   const params = useParams<{ id: string }>();
@@ -131,7 +130,6 @@ export default function EditLeasePage() {
   const missing = loadError?.message === 'missing';
 
   const [form, setForm] = useState({
-    rent: '',
     dueDay: '',
     deposit: '',
     electricityRate: '',
@@ -144,6 +142,7 @@ export default function EditLeasePage() {
     lockInMonths: '',
     noticeGivenOn: '',
     renewalStatus: 'not_started' as RenewalStatus,
+    originalRenewalStatus: 'not_started' as RenewalStatus,
     renewalDate: '',
     terminationReason: '',
     registrationStatus: 'not_required' as RegistrationStatus,
@@ -174,7 +173,6 @@ export default function EditLeasePage() {
   useEffect(() => {
     if (!lease || seededFor === lease.id) return;
     setForm({
-      rent: String(lease.rent_amount),
       dueDay: String(lease.due_day),
       deposit: lease.deposit != null ? String(lease.deposit) : '',
       electricityRate: lease.electricity_rate != null ? String(lease.electricity_rate) : '',
@@ -187,6 +185,7 @@ export default function EditLeasePage() {
       lockInMonths: lease.lock_in_months != null ? String(lease.lock_in_months) : '',
       noticeGivenOn: lease.notice_given_on ?? '',
       renewalStatus: lease.renewal_status,
+      originalRenewalStatus: lease.renewal_status,
       renewalDate: lease.renewal_date ?? '',
       terminationReason: lease.termination_reason ?? '',
       registrationStatus: lease.registration_status,
@@ -202,6 +201,7 @@ export default function EditLeasePage() {
   }, [lease, seededFor]);
 
   const unitPropertyId = lease?.units?.properties?.id;
+  const wasRenewed = form.originalRenewalStatus === 'renewed' || lease?.renewal_status === 'renewed';
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -216,12 +216,6 @@ export default function EditLeasePage() {
 
     // Number('50,000') is NaN, which arrives as null and comes back as a
     // not-null violation quoted at the user. See parseMoney.
-    const rentAmount = parseMoney(form.rent);
-    if (rentAmount == null || rentAmount < 0) {
-      setError('Enter the rent as a number, for example 50000.');
-      return;
-    }
-
     const dueDay = parseMoney(form.dueDay);
     if (dueDay == null || dueDay < 1 || dueDay > 31) {
       setError('The rent due day must be a number between 1 and 31.');
@@ -229,10 +223,9 @@ export default function EditLeasePage() {
     }
 
     setBusy(true);
-    const { error: updateError } = await createClient()
+    const { data: updated, error: updateError } = await createClient()
       .from('leases')
       .update({
-        rent_amount: rentAmount,
         due_day: dueDay,
         deposit: numOrNull(form.deposit),
         // Blank means "not sub-metered", a real state, so it clears the rate
@@ -246,7 +239,9 @@ export default function EditLeasePage() {
         notice_period_days: numOrNull(form.noticePeriodDays),
         lock_in_months: numOrNull(form.lockInMonths),
         notice_given_on: orNull(form.noticeGivenOn),
-        renewal_status: form.renewalStatus,
+        ...(!wasRenewed && form.renewalStatus !== 'renewed' && form.renewalStatus !== form.originalRenewalStatus
+          ? { renewal_status: form.renewalStatus }
+          : {}),
         renewal_date: orNull(form.renewalDate),
         termination_reason: orNull(form.terminationReason),
         registration_status: form.registrationStatus,
@@ -258,11 +253,20 @@ export default function EditLeasePage() {
         brokerage_paid_by: orNull(form.brokeragePaidBy),
         parking_slots: numOrNull(form.parkingSlots),
       })
-      .eq('id', leaseId);
+      .eq('id', leaseId)
+      // A renewal may have happened after this draft was opened. Never write
+      // stale terms over the predecessor that the renewal just closed.
+      .eq('renewal_status', form.originalRenewalStatus)
+      .select('id')
+      .maybeSingle();
 
     setBusy(false);
     if (updateError) {
       setError(friendlyDbError(updateError.message));
+      return;
+    }
+    if (!updated) {
+      setError('This agreement changed or is no longer available. Reopen Edit lease and check its renewal status before saving.');
       return;
     }
     void queryClient.invalidateQueries({ queryKey: keys.lease(leaseId) });
@@ -276,7 +280,7 @@ export default function EditLeasePage() {
      * lock_in_months — the four inputs to get_expiring_soon() — and "Coming up"
      * is cached at STALE.slow, ten minutes. So somebody could change an
      * agreement's end date, open Coming up, and be shown the old picture for
-     * long enough to act on it. It also edits rent_amount, which the property's
+     * long enough to act on it. It also edits terms the property's
      * unit list renders.
      */
     void queryClient.invalidateQueries({ queryKey: keys.upcomingAll });
@@ -347,16 +351,12 @@ export default function EditLeasePage() {
 
       <Panel>
         <form onSubmit={submit} className="space-y-7">
+          {/*
+            No rent amount. What rent is worth left this system on 22 August
+            (20260822000800); the due day stays, because it decides when the
+            reminder is raised and when the tenant reaches the chase list.
+          */}
           <Fieldset legend="Rent" columns={2}>
-            <Field label="Monthly rent" required>
-              <TextInput
-                inputMode="decimal"
-                value={form.rent}
-                onChange={(e) => set('rent', e.target.value)}
-                required
-              />
-            </Field>
-
             <Field label="Rent due on day" hint="Day of the month, 1 to 31." required>
               <TextInput
                 type="number"
@@ -455,17 +455,19 @@ export default function EditLeasePage() {
           </Fieldset>
 
           <Fieldset legend="Renewal and ending" columns={2}>
-            <Field label="Where the renewal stands">
-              <Select
-                value={form.renewalStatus}
-                onChange={(e) => set('renewalStatus', e.target.value as RenewalStatus)}
-              >
-                {RENEWAL_STATUS_OPTIONS.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </Select>
+            <Field label="Where the renewal stands" hint={wasRenewed ? 'Set when the replacement agreement was created.' : undefined}>
+              {wasRenewed ? (
+                <TextInput readOnly value={RENEWAL_STATUS_LABELS.renewed} />
+              ) : (
+                <Select
+                  value={form.renewalStatus}
+                  onChange={(e) => set('renewalStatus', e.target.value as RenewalStatus)}
+                >
+                  {editableRenewalStatuses.map(([value, label]) => (
+                    <option key={value} value={value}>{label}</option>
+                  ))}
+                </Select>
+              )}
             </Field>
 
             <Field label="Renewal date" hint="Optional.">

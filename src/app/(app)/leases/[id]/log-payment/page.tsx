@@ -20,9 +20,11 @@ import {
   SuccessNote,
   TextInput,
 } from '@/components/ui';
-import { formatDate, formatMoney, parsePositiveMoney, todayISO } from '@/lib/format';
+import { addYears, formatDate, formatMoney, parsePositiveMoney, todayInIndiaISO } from '@/lib/format';
+import { billPaymentRefusal } from '@/lib/bill-payment';
 import { friendlyDbError } from '@/lib/errors';
 import { keys } from '@/lib/query';
+import { rpc } from '@/lib/rpc';
 import { createClient } from '@/lib/supabase/client';
 import { PAYMENT_MODES, type LeaseBalance } from '@/lib/types';
 
@@ -53,7 +55,6 @@ type Stage = 'form' | 'follow_up' | 'done' | 'balance_unavailable';
 
 type LeaseContext = {
   id: string;
-  rent_amount: number;
   tenants: { id: string; name: string } | null;
   units: { label: string; properties: { name: string } | null } | null;
 };
@@ -82,7 +83,7 @@ export default function LogPaymentPage() {
     queryFn: async (): Promise<LeaseContext> => {
       const { data, error: readError } = await createClient()
         .from('leases')
-        .select('id, rent_amount, tenants(id, name), units(label, properties(name))')
+        .select('id, tenants(id, name), units(label, properties(name))')
         .eq('id', leaseId)
         .maybeSingle();
 
@@ -94,7 +95,7 @@ export default function LogPaymentPage() {
   const missing = loadError?.message === 'missing';
 
   const [amount, setAmount] = useState('');
-  const [paidDate, setPaidDate] = useState(todayISO());
+  const [paidDate, setPaidDate] = useState(todayInIndiaISO);
   const [mode, setMode] = useState<string>(PAYMENT_MODES[0]);
 
   const [savedAmount, setSavedAmount] = useState(0);
@@ -104,6 +105,14 @@ export default function LogPaymentPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const billsQuery = useQuery({
+    queryKey: [...keys.lease(leaseId), 'payment-balance'],
+    queryFn: () => rpc<LeaseBalance | null>('get_lease_balance', { p_lease_id: leaseId, p_period_limit: 0 }),
+    enabled: Boolean(loaded) && stage === 'form',
+  });
+  const today = todayInIndiaISO();
+  const latestExpectedDate = addYears(today, 2);
+  const rentHref = `/leases/${leaseId}#rent-reminders`;
 
   const tenantName = loaded?.tenants?.name ?? 'Tenant';
   const place =
@@ -152,6 +161,21 @@ export default function LogPaymentPage() {
       return;
     }
 
+    // The displayed amount can be stale when a second clerk logs a payment.
+    // Check the latest balance before inserting, and fail closed on a read error.
+    const latest = await billsQuery.refetch();
+    if (latest.isError || !latest.data) {
+      setBusy(false);
+      setError('Could not check what is still due. No payment was saved. Try again.');
+      return;
+    }
+    const refusal = billPaymentRefusal(value, latest.data.total_outstanding);
+    if (refusal) {
+      setBusy(false);
+      setError(refusal);
+      return;
+    }
+
     const { error: insertError } = await supabase.from('payments').insert({
       lease_id: leaseId,
       amount: value,
@@ -179,11 +203,12 @@ export default function LogPaymentPage() {
 
     const { data, error: balanceError } = await createClient().rpc('get_lease_balance', {
       p_lease_id: leaseId,
+      p_period_limit: 0,
     });
 
-    if (balanceError) {
+    if (balanceError || !data) {
       setStage('balance_unavailable');
-      setError(friendlyDbError(balanceError.message));
+      setError(balanceError ? friendlyDbError(balanceError.message) : 'The updated balance is unavailable.');
       return;
     }
 
@@ -213,9 +238,14 @@ export default function LogPaymentPage() {
   }
 
   async function saveExpectedDate() {
+    if (busy) return;
     setError(null);
     if (!expectedDate) {
       setError('Choose a date, or tap Skip.');
+      return;
+    }
+    if (expectedDate < today || expectedDate > latestExpectedDate) {
+      setError('Choose an expected payment date between today and two years from now.');
       return;
     }
 
@@ -290,7 +320,7 @@ export default function LogPaymentPage() {
   return (
     <div className="max-w-xl">
       <PageHeader
-        title={stage === 'form' ? 'Log a payment' : 'Payment saved'}
+        title={stage === 'form' ? 'Log electricity and charge payment' : 'Payment saved'}
         subtitle={`${tenantName}${place ? ` · ${place}` : ''}`}
         breadcrumbs={[
           { label: 'Follow up today', href: '/' },
@@ -303,14 +333,21 @@ export default function LogPaymentPage() {
       <Panel>
         {stage === 'form' ? (
           <form onSubmit={savePayment} className="space-y-6">
+            <div className="space-y-2">
+              <p className="font-medium text-ink">
+                Electricity and charges still due:{' '}
+                {billsQuery.data ? formatMoney(billsQuery.data.total_outstanding) : billsQuery.isPending ? 'Checking…' : 'Unavailable'}
+              </p>
+              <InfoNote>Only enter money received for electricity and charges. If rent was received, mark it on the lease instead.</InfoNote>
+              <ButtonLink href={rentHref} variant="secondary" size="sm">Go to rent reminders</ButtonLink>
+            </div>
             <Fieldset>
-              <Field label="Amount received" required>
+              <Field label="Amount received for electricity and charges" required>
                 <TextInput
                   inputMode="decimal"
                   autoFocus
                   value={amount}
                   onChange={(e) => setAmount(e.target.value)}
-                  placeholder={String(loaded.rent_amount)}
                   required
                 />
               </Field>
@@ -319,7 +356,7 @@ export default function LogPaymentPage() {
                 <TextInput
                   type="date"
                   value={paidDate}
-                  max={todayISO()}
+                  max={today}
                   onChange={(e) => setPaidDate(e.target.value)}
                   required
                 />
@@ -339,7 +376,7 @@ export default function LogPaymentPage() {
             {error ? <ErrorNote>{error}</ErrorNote> : null}
 
             <FormActions>
-              <Button type="submit" full disabled={busy} className="md:w-auto">
+              <Button type="submit" full disabled={busy || billsQuery.isPending} className="md:w-auto">
                 {busy ? 'Saving…' : 'Save payment'}
               </Button>
             </FormActions>
@@ -358,7 +395,7 @@ export default function LogPaymentPage() {
             </SuccessNote>
 
             <div className="rounded-panel border border-warning-line bg-warning-soft px-4 py-3.5">
-              <StatBlock size="md" label="Still due" value={formatMoney(outstanding)} tone="overdue" />
+              <StatBlock size="md" label="Electricity and charges still due" value={formatMoney(outstanding)} tone="overdue" />
             </div>
 
             <Field
@@ -368,7 +405,8 @@ export default function LogPaymentPage() {
               <TextInput
                 type="date"
                 value={expectedDate}
-                min={todayISO()}
+                min={today}
+                max={latestExpectedDate}
                 onChange={(e) => setExpectedDate(e.target.value)}
                 autoFocus
               />
@@ -408,8 +446,8 @@ export default function LogPaymentPage() {
               <Button type="button" disabled={busy} onClick={retryBalance}>
                 {busy ? 'Checking…' : 'Show the balance'}
               </Button>
-              <ButtonLink href={`/leases/${leaseId}`} variant="secondary">
-                Open the lease instead
+              <ButtonLink href={rentHref} variant="secondary">
+                Go to rent reminders
               </ButtonLink>
               <ButtonLink href="/" variant="ghost">
                 Back to follow-up list
@@ -428,7 +466,7 @@ export default function LogPaymentPage() {
               <div className="rounded-panel border border-warning-line bg-warning-soft px-4 py-3.5">
                 <StatBlock
                   size="md"
-                  label="Still due"
+                  label="Electricity and charges still due"
                   value={formatMoney(outstanding)}
                   tone="overdue"
                   hint={
@@ -442,11 +480,10 @@ export default function LogPaymentPage() {
               </div>
             ) : (
               <div className="rounded-panel border border-positive-line bg-positive-soft px-4 py-3.5">
-                <p className="font-semibold text-positive">Nothing more is due.</p>
+                <p className="font-semibold text-positive">No electricity or charges are due.</p>
                 {balance && balance.credit > 0 ? (
                   <p className="mt-1 text-sm text-positive">
-                    {formatMoney(balance.credit)} was paid in advance and will be used against next
-                    month automatically.
+                    {formatMoney(balance.credit)} is credit toward future electricity and charges.
                   </p>
                 ) : null}
               </div>
@@ -454,8 +491,8 @@ export default function LogPaymentPage() {
 
             <div className="flex flex-col gap-2 border-t border-line pt-4 sm:flex-row">
               <ButtonLink href="/">Back to follow-up list</ButtonLink>
-              <ButtonLink href={`/leases/${leaseId}`} variant="secondary">
-                View this lease
+              <ButtonLink href={rentHref} variant="secondary">
+                Go to rent reminders
               </ButtonLink>
             </div>
           </div>

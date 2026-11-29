@@ -161,6 +161,13 @@ export type Property = {
   type: PropertyType;
   address: string | null;
   type_specific_fields: Record<string, unknown>;
+  // The building's default price per electricity unit
+  // (20260816000100_property_electricity_rate.sql). NULL means this building is
+  // not sub-metered. Every query that reads a Property must select it: the
+  // detail page and the edit page share one cache entry, so a row fetched
+  // without it would seed the edit form blank and a save would clear the rate
+  // for the whole building.
+  electricity_rate: number | null;
   drive_folder_id: string | null;
   created_at: string;
 };
@@ -187,11 +194,11 @@ export type UnitDirectoryRow = {
   lease_id: string | null;
   tenant_id: string | null;
   tenant_name: string | null;
-  rent_amount: number | null;
   lease_start_date: string | null;
   lease_end_date: string | null;
   notice_given_on: string | null;
   total_outstanding: number;
+  unpaid_rent_count: number;
 };
 
 export type Tenant = {
@@ -209,7 +216,6 @@ export type Lease = {
   id: string;
   unit_id: string;
   tenant_id: string;
-  rent_amount: number;
   due_day: number;
   escalation_terms: Record<string, unknown> | null;
   /** The AGREED deposit. What is actually held comes from the deposit ledger. */
@@ -313,7 +319,6 @@ export type AgreementHistoryRow = {
   id: string;
   start_date: string | null;
   end_date: string | null;
-  rent_amount: number;
   status: LeaseStatus;
   renewal_status: RenewalStatus;
   /**
@@ -329,7 +334,12 @@ export type AgreementHistoryRow = {
 /** One lease as the tenant screen needs it: totals, not a per-period walk. */
 export type TenantPageLease = {
   id: string;
-  rent_amount: number;
+  /**
+   * Months whose rent is raised and unticked, oldest first (20260822000750).
+   * The tenant screen's reminder names them; without it that message would quote
+   * the electricity total alone to somebody months behind on rent.
+   */
+  unpaid_rent_months: string[];
   due_day: number;
   status: LeaseStatus;
   expected_payment_date: string | null;
@@ -345,6 +355,12 @@ export type TenantPageLease = {
 export type TenantPage = {
   tenant: Tenant;
   leases: TenantPageLease[];
+  /**
+   * Agreements on properties the caller does not manage. `leases` is RLS-scoped,
+   * so without this the screen cannot tell "no agreements" from "none you can
+   * see", and any total computed over `leases` is short by an unknown amount.
+   */
+  hidden_lease_count: number;
 };
 
 export type ExpiringKind =
@@ -458,7 +474,6 @@ export type LeaseBalance = {
   lease_id: string;
   as_of: string;
   lease_status: LeaseStatus;
-  rent_amount: number;
   electricity_rate: number | null;
   total_due: number;
   total_paid: number;
@@ -490,6 +505,17 @@ export type TenantDirectoryRow = {
   property_names: string[];
   unit_labels: string[];
   total_outstanding: number;
+  unpaid_rent_count: number;
+  /**
+   * Agreements this tenant holds on properties the caller does not manage.
+   *
+   * Every other figure on this row is RLS-scoped, so for a tenant leasing only
+   * elsewhere they all come back zero — which reads as "no agreements, owes
+   * nothing" and is false rather than merely incomplete. A count, not a flag:
+   * a tenant may hold one agreement here and one under another manager, in
+   * which case lease_count is non-zero AND the balance is short.
+   */
+  hidden_lease_count: number;
 };
 
 export type FollowUpReason =
@@ -498,6 +524,26 @@ export type FollowUpReason =
   | 'overdue_no_expected_date';
 
 /** One row of the get_follow_up_today() RPC. */
+/**
+ * One month of rent on one lease (`public.rent_periods`).
+ *
+ * There is no amount. This system stopped holding what rent is worth on
+ * 22 August (20260822000700) — a month is either ticked as received or it is
+ * not. `note` is the one place a part payment can be written down, and it is a
+ * memo: nothing sums it and no balance reads it.
+ */
+export type RentPeriod = {
+  id: string;
+  lease_id: string;
+  period_start: string;
+  period_end: string;
+  due_date: string;
+  /** NULL means outstanding. A timestamp is when somebody CLICKED, not when the money arrived. */
+  settled_at: string | null;
+  settled_by: string | null;
+  note: string | null;
+};
+
 export type FollowUpRow = {
   lease_id: string;
   tenant_id: string;
@@ -506,8 +552,22 @@ export type FollowUpRow = {
   property_id: string;
   property_name: string;
   unit_label: string;
-  rent_amount: number;
+  /**
+   * The months whose rent nobody has ticked, oldest first, as period_start
+   * dates. Replaced `rent_amount` in 20260822000500: rent is counted in months
+   * because its value is no longer held here.
+   */
+  unpaid_rent_months: string[];
+  /** Electricity and charges only. Rent is never part of this figure. */
   total_outstanding: number;
+  /**
+   * total_outstanding split by when it was raised. The two ALWAYS sum to it —
+   * `period_start >= this month` against `period_start < this month`, so there
+   * is no third bucket — and the reminder message relies on that: parts that do
+   * not add up to the total read as a mistake to the tenant receiving them.
+   */
+  current_month_due: number;
+  arrears_due: number;
   expected_payment_date: string | null;
   oldest_unpaid_due_date: string | null;
   urgency_date: string;
@@ -534,7 +594,15 @@ export type PropertyMonthRow = {
   units_consumed: string | null;
   rate_per_unit: string | null;
   electricity_amount: string | null;
-  rent_amount: string | null;
+  /**
+   * Whether the month's rent has been ticked as received. NULL when no rent
+   * month was raised for that unit.
+   *
+   * A boolean rather than a string, unlike every money column above it: this one
+   * is not a numeric, so PostgREST sends it as a real JSON boolean
+   * (20260822000700).
+   */
+  rent_received: boolean | null;
   other_charges: string;
   month_total: string;
   pending_before: string;
@@ -578,6 +646,14 @@ export type StatementAgreement = {
    */
   credit: string;
   lines: StatementLine[];
+  rent_months: StatementRentMonth[];
+};
+
+/** A rent reminder's tenant-visible state, without a figure, note or staff attribution. */
+export type StatementRentMonth = {
+  period_start: string;
+  due_date: string;
+  received: boolean;
 };
 
 /**
@@ -601,6 +677,12 @@ export type TenantStatement = {
   total_outstanding: string;
   total_credit: string;
   oldest_unpaid_due_date: string | null;
+  /**
+   * Agreements on properties the reader does not manage. A statement is
+   * deliberately scoped, but an EMPTY one must not be drawn as "paid everything
+   * raised against them" when the money is simply somebody else's to see.
+   */
+  hidden_lease_count: number;
 };
 
 /* ---------------------------------------------------------------------------

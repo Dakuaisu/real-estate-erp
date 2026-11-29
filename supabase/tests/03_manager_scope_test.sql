@@ -69,9 +69,9 @@ begin
   perform public._assert('owner_admin is recognised as owner_admin', public.is_owner_admin());
 
   -- The exact shape the app sends. This is the assertion that was failing.
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day, deposit, escalation_terms)
+  insert into public.leases (unit_id, tenant_id, due_day, deposit, escalation_terms)
   values ('bbbbbbbb-0000-0000-0000-000000000001',
-          'cccccccc-0000-0000-0000-000000000001', 50000, 5, null, null)
+          'cccccccc-0000-0000-0000-000000000001', 5, null, null)
   returning id into v_id;
   perform public._assert('owner_admin can create a lease and read it back', v_id is not null);
 
@@ -110,8 +110,8 @@ begin
   returning id into v_unit;
   perform public._assert('pm1 can add a unit to their own property', v_unit is not null);
 
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values (v_unit, v_tenant, 42000, 7)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values (v_unit, v_tenant, 7)
   returning id into v_lease;
   perform public._assert('pm1 can create a lease and read it back', v_lease is not null);
 
@@ -119,8 +119,8 @@ begin
   select count(*) into v_n from public.leases where id = v_lease;
   perform public._assert_num('pm1 sees the lease they created', v_n, 1);
 
-  perform public._assert_rows('pm1 can correct the rent on it', $q$
-    update public.leases set rent_amount = 43000
+  perform public._assert_rows('pm1 can correct the terms on it', $q$
+    update public.leases set deposit = 43000
     where unit_id in (select id from public.units where label = 'Flat 102')
   $q$, 1);
 
@@ -136,9 +136,9 @@ end $$;
 do $$
 begin
   perform public._assert_denied('pm1 cannot create a lease on another property''s unit', $q$
-    insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
+    insert into public.leases (unit_id, tenant_id, due_day)
     values ('bbbbbbbb-0000-0000-0000-000000000002',
-            'cccccccc-0000-0000-0000-000000000002', 1000, 5)
+            'cccccccc-0000-0000-0000-000000000002', 5)
     returning id
   $q$);
 
@@ -178,15 +178,20 @@ end $$;
 
 
 \echo ''
-\echo '=== one manager cannot see another manager''s new tenant =========='
+\echo '=== one manager sees another manager''s tenant, and nothing else =='
 do $$ begin perform set_config('request.jwt.claim.sub', '44444444-4444-4444-4444-444444444444', true); end $$;
 
 do $$
 declare v_n int;
 begin
+  -- Inverted by 20260810000100. The tenant row is portfolio-wide now, so that
+  -- any manager can attach anyone to a unit of their own.
   select count(*) into v_n from public.tenants where name = 'New Arrival';
-  perform public._assert_num('pm2 cannot see the tenant pm1 created', v_n, 0);
+  perform public._assert_num('pm2 can see the tenant pm1 created', v_n, 1);
 
+  -- The two controls. The change was to tenants_select alone; if it had leaked
+  -- into the property graph, these move. They are the reason the block above is
+  -- an inversion rather than a deletion.
   select count(*) into v_n from public.units where label = 'Flat 102A';
   perform public._assert_num('pm2 cannot see the unit pm1 created', v_n, 0);
 
@@ -206,9 +211,9 @@ begin
   perform public._assert_num('accountant still reads the whole portfolio', v_n, 2);
 
   perform public._assert_denied('accountant cannot create a lease', $q$
-    insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
+    insert into public.leases (unit_id, tenant_id, due_day)
     values ('bbbbbbbb-0000-0000-0000-000000000001',
-            'cccccccc-0000-0000-0000-000000000001', 1000, 5)
+            'cccccccc-0000-0000-0000-000000000001', 5)
     returning id
   $q$);
 
@@ -267,9 +272,9 @@ insert into public.tenants (id, name, phone, created_by) values
 -- Bharat Traders has no lease in this fixture, so "unleased" would legitimately
 -- make them visible to everyone. Give them one on pm2's building, so the privacy
 -- assertion below is about the rule rather than about the fixture.
-insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
+insert into public.leases (unit_id, tenant_id, due_day)
 values ('bbbbbbbb-0000-0000-0000-000000000002',
-        'cccccccc-0000-0000-0000-000000000002', 90000, 5);
+        'cccccccc-0000-0000-0000-000000000002', 5);
 
 set local role authenticated;
 do $$ begin perform set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true); end $$;
@@ -281,20 +286,30 @@ begin
    where id = 'cccccccc-0000-0000-0000-0000000000e1';
   perform public._assert_num('pm1 can see a tenant nobody has leased', v_n, 1);
 
-  -- Leased, and to a building pm1 does not manage. The widening must not reach
-  -- this one — it is the whole boundary between two managers.
+  -- Leased, and to a building pm1 does not manage. Visible since
+  -- 20260810000100: the boundary between two managers is now drawn around the
+  -- agreement and the documents, not around the person. The two assertions
+  -- underneath are where that boundary actually is.
   select count(*) into v_n from public.tenants
    where id = 'cccccccc-0000-0000-0000-000000000002';
-  perform public._assert_num('but not another manager''s leased tenant', v_n, 0);
+  perform public._assert_num('and another manager''s leased tenant too', v_n, 1);
+
+  select count(*) into v_n from public.leases
+   where tenant_id = 'cccccccc-0000-0000-0000-000000000002';
+  perform public._assert_num('but not that tenant''s agreement', v_n, 0);
+
+  perform public._assert_no_rows('nor the right to edit them', $q$
+    update public.tenants set phone = '+919990006666'
+     where id = 'cccccccc-0000-0000-0000-000000000002' returning id$q$);
 
 
   -- And the point of seeing them: pm1 can put them in one of their own units.
   insert into public.units (id, property_id, label)
   values ('bbbbbbbb-0000-0000-0000-0000000000e1',
           'aaaaaaaa-0000-0000-0000-000000000001', 'Flat 199');
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
+  insert into public.leases (unit_id, tenant_id, due_day)
   values ('bbbbbbbb-0000-0000-0000-0000000000e1',
-          'cccccccc-0000-0000-0000-0000000000e1', 21000, 5)
+          'cccccccc-0000-0000-0000-0000000000e1', 5)
   returning id into v_lease;
   perform public._assert('and create their lease', v_lease is not null);
 
@@ -306,8 +321,11 @@ begin
 end $$;
 reset role;
 
--- pm2 manages the other building. Once pm1 has placed the prospect, pm2 must no
--- longer see them: the unleased branch was the only thing making them visible.
+-- pm2 manages the other building. Before 20260810000100 the prospect vanished
+-- from their view the moment pm1 placed them — the unleased branch had been the
+-- only thing making them visible. They now stay visible, which is the point: pm2
+-- must be able to give the same person a unit in their own building. What pm2
+-- must NOT gain is anything hanging off the agreement pm1 just created.
 set local role authenticated;
 do $$ begin perform set_config('request.jwt.claim.sub', '44444444-4444-4444-4444-444444444444', true); end $$;
 do $$
@@ -315,7 +333,17 @@ declare v_n int;
 begin
   select count(*) into v_n from public.tenants
    where id = 'cccccccc-0000-0000-0000-0000000000e1';
-  perform public._assert_num('a placed tenant leaves the other manager''s view', v_n, 0);
+  perform public._assert_num('a placed tenant stays visible to the other manager', v_n, 1);
+
+  -- The control. This is the multi-manager tenant the owner asked for, and the
+  -- line between "can place them" and "can read their affairs" is exactly here.
+  select count(*) into v_n from public.leases
+   where tenant_id = 'cccccccc-0000-0000-0000-0000000000e1';
+  perform public._assert_num('but not the agreement the other manager wrote', v_n, 0);
+
+  perform public._assert_no_rows('and cannot edit their record', $q$
+    update public.tenants set phone = '+919990008888'
+     where id = 'cccccccc-0000-0000-0000-0000000000e1' returning id$q$);
 end $$;
 reset role;
 
@@ -357,7 +385,10 @@ begin
 
   -- First prove the manager can edit this lease at all, so that the refusal
   -- below is the trigger refusing and not RLS filtering the row away.
-  update public.leases set rent_amount = 11000 where id = v_b;
+  -- due_day, not deposit: this block asserts on lease B's deposit ledger either
+  -- side of here, and writing the column get_lease_deposit reads would make the
+  -- proof-of-write muddy the thing being proved.
+  update public.leases set due_day = 11 where id = v_b;
   get diagnostics v_rows = row_count;
   perform public._assert_num('the manager really can edit this lease', v_rows, 1);
 

@@ -80,6 +80,12 @@ declare
 begin
   v_lease := public._mk_lease('E2', 50000, 5);
   perform public._mk_due(v_lease, '2026-06-01', 50000);
+  -- The REMINDER is what sync_electricity_due copies its due date from
+  -- (20260822000760 §1), and it is raised on the 20th while this lease's
+  -- due_day is the 5th. The gap is the whole point: with both on the 5th the
+  -- assertion below cannot tell the reminder lookup from the due_day fallback,
+  -- and passes even with the lookup deleted outright.
+  perform public._mk_period(v_lease, '2026-06-01', 20);
 
   insert into public.electricity_readings
     (lease_id, period_start, period_end, opening_reading, closing_reading, rate_per_unit)
@@ -95,9 +101,12 @@ begin
   perform public._assert_num('the due carries the calculated amount', v_due.amount, 2000);
 
   -- Both lines fall due on the same day, so the FIFO walk sees a stable order.
+  -- Read from rent_periods: rent has not been a rent_dues row since
+  -- 20260822000500, so comparing against one here compares against a row
+  -- nothing in the code path reads.
   perform public._assert('electricity falls due with that month''s rent',
-    v_due.due_date = (select due_date from public.rent_dues
-                       where lease_id = v_lease and kind = 'rent'));
+    v_due.due_date = (select due_date from public.rent_periods
+                       where lease_id = v_lease and period_start = '2026-06-01'));
 
   -- Correcting a transposed digit must re-price the month, not add a second one.
   update public.electricity_readings set closing_reading = 1150 where id = v_read;
@@ -287,13 +296,13 @@ begin
     returning id into v_t;
 
   insert into public.units (property_id, label) values (v_prop, 'A');
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values ((select id from public.units where property_id = v_prop and label = 'A'), v_t, 10000, 5)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values ((select id from public.units where property_id = v_prop and label = 'A'), v_t, 5)
   returning id into v_l1;
 
   insert into public.units (property_id, label) values (v_prop, 'B');
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values ((select id from public.units where property_id = v_prop and label = 'B'), v_t, 10000, 5)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values ((select id from public.units where property_id = v_prop and label = 'B'), v_t, 5)
   returning id into v_l2;
 
   perform public._mk_due(v_l1, '2026-06-01', 10000);
@@ -339,9 +348,9 @@ insert into public.units (id, property_id, label) values
   ('bbbbbbbb-0000-0000-0000-00000000000e', 'aaaaaaaa-0000-0000-0000-00000000000e', 'Flat 1');
 insert into public.tenants (id, name, phone) values
   ('cccccccc-0000-0000-0000-00000000000e', 'Meter Tenant', '+919812345099');
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day, electricity_rate) values
+insert into public.leases (id, unit_id, tenant_id, due_day, electricity_rate) values
   ('dddddddd-0000-0000-0000-00000000000e', 'bbbbbbbb-0000-0000-0000-00000000000e',
-   'cccccccc-0000-0000-0000-00000000000e', 30000, 5, 11.00);
+   'cccccccc-0000-0000-0000-00000000000e', 5, 11.00);
 insert into public.property_assignments (user_id, property_id) values
   ('33333333-3333-3333-3333-333333333333', 'aaaaaaaa-0000-0000-0000-00000000000e');
 
@@ -352,9 +361,9 @@ insert into public.units (id, property_id, label) values
   ('bbbbbbbb-0000-0000-0000-00000000000f', 'aaaaaaaa-0000-0000-0000-00000000000f', 'Flat 9');
 insert into public.tenants (id, name, phone) values
   ('cccccccc-0000-0000-0000-00000000000f', 'Other Tenant', '+919812345098');
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day) values
+insert into public.leases (id, unit_id, tenant_id, due_day) values
   ('dddddddd-0000-0000-0000-00000000000f', 'bbbbbbbb-0000-0000-0000-00000000000f',
-   'cccccccc-0000-0000-0000-00000000000f', 30000, 5);
+   'cccccccc-0000-0000-0000-00000000000f', 5);
 
 set local role authenticated;
 do $$ begin perform set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true); end $$;
@@ -518,6 +527,78 @@ begin
   select count(*) into v_n from public.rent_dues
    where lease_id = v_lease and kind = 'electricity' and period_start = '2026-07-01';
   perform public._assert_num('a whole-month reading is accepted and billed', v_n, 1);
+end $$;
+
+
+\echo ''
+\echo '=== the building rate cascades, but only where it should ========='
+-- 20260816000100 put the electricity rate on the property so a whole building
+-- can be re-priced at once. The risk in that is a blanket UPDATE flattening
+-- figures somebody set deliberately — the shape that once re-priced a Rs 25,000
+-- one-off down to Rs 2,000 (20260808000700:145-172). These assertions pin the
+-- four exclusions and, above all, that history does not move.
+do $$
+declare
+  v_prop    uuid;
+  v_follow  uuid;   -- on the building's rate
+  v_own     uuid;   -- deliberately held at a different price
+  v_nometer uuid;   -- NULL: no sub-meter here
+  v_ended   uuid;   -- tenancy already over
+  v_read    uuid;
+begin
+  v_follow := public._mk_lease('C1', 10000, 5);
+  select u.property_id into v_prop
+    from public.units u
+    join public.leases l on l.unit_id = u.id
+   where l.id = v_follow;
+
+  v_own     := public._mk_lease('C2', 10000, 5, v_prop);
+  v_nometer := public._mk_lease('C3', 10000, 5, v_prop);
+  v_ended   := public._mk_lease('C4', 10000, 5, v_prop);
+
+  update public.leases set electricity_rate = 10   where id in (v_follow, v_ended);
+  update public.leases set electricity_rate = 13   where id = v_own;
+  update public.leases set electricity_rate = null where id = v_nometer;
+  update public.leases set status = 'ended'        where id = v_ended;
+
+  -- Setting the building's rate for the first time moves nothing: the old value
+  -- was NULL, and no lease on a real rate was ever "following" NULL.
+  update public.properties set electricity_rate = 10 where id = v_prop;
+  perform public._assert_num('naming the rate does not disturb the leases',
+    (select electricity_rate from public.leases where id = v_follow), 10);
+
+  -- A month billed at the old price, before the rise.
+  insert into public.electricity_readings
+    (lease_id, period_start, period_end, opening_reading, closing_reading, rate_per_unit)
+  values (v_follow, '2026-06-01', '2026-06-30', 100, 200, 10)
+  returning id into v_read;
+
+  -- The building goes to 11.
+  update public.properties set electricity_rate = 11 where id = v_prop;
+
+  perform public._assert_num('a lease following the building moves with it',
+    (select electricity_rate from public.leases where id = v_follow), 11);
+  perform public._assert_num('a lease on its own price is left alone',
+    (select electricity_rate from public.leases where id = v_own), 13);
+  perform public._assert('a lease with no meter does not get one',
+    (select electricity_rate is null from public.leases where id = v_nometer));
+  perform public._assert_num('an ended tenancy keeps the price it ended at',
+    (select electricity_rate from public.leases where id = v_ended), 10);
+
+  -- THE INVARIANT. A month already billed keeps the figure it was billed with,
+  -- in the reading and in the ledger line the reading raised.
+  perform public._assert_num('a reading already taken is not re-priced',
+    (select amount from public.electricity_readings where id = v_read), 1000);
+  perform public._assert_num('and neither is the due it raised',
+    (select amount from public.rent_dues
+      where lease_id = v_follow and kind = 'electricity' and period_start = '2026-06-01'), 1000);
+
+  -- The property edit form saves every column on every save, so a trigger
+  -- without a column list would re-stamp the building on an address typo.
+  update public.leases set electricity_rate = 12 where id = v_follow;
+  update public.properties set address = '2 Test Road, Mumbai' where id = v_prop;
+  perform public._assert_num('editing the address does not cascade',
+    (select electricity_rate from public.leases where id = v_follow), 12);
 end $$;
 
 rollback;

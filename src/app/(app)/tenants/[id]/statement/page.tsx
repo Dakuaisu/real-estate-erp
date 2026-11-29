@@ -13,15 +13,17 @@ import {
   Panel,
   SuccessNote,
 } from '@/components/ui';
-import { formatDate, formatMoney, formatPeriod } from '@/lib/format';
+import { formatDate, formatMoney, formatPeriod, todayInIndiaISO } from '@/lib/format';
 import { formatIndianPhone } from '@/lib/phone';
 import { keys } from '@/lib/query';
+import { statementRentLine } from '@/lib/rent';
 import { rpc } from '@/lib/rpc';
 import {
   buildStatementMessage,
-  buildStatementWhatsAppLink,
-  openWhatsApp,
+  handleWhatsAppLinkClick,
+  waMeUrl,
   type StatementContext,
+  type WhatsAppOutcome,
 } from '@/lib/whatsapp';
 import {
   DUE_KIND_LABELS,
@@ -32,8 +34,7 @@ import {
 
 /** "2026-08" for the month containing today. */
 function currentMonth(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  return todayInIndiaISO().slice(0, 7);
 }
 
 /**
@@ -106,8 +107,7 @@ function statementContext(data: TenantStatement): StatementContext | null {
       lines: a.lines.map(
         (l) => `${lineText(l, !isMonth)}: ${formatMoney(isMonth ? l.amount : l.outstanding)}`,
       ),
-      charged: Number(a.charged),
-      stillDue: Number(a.still_due),
+      rentLines: (a.rent_months ?? []).map((month) => statementRentLine(month, data.as_of)),
     })),
     totalCharged: Number(data.total_charged),
     totalStillDue: Number(data.total_still_due),
@@ -142,6 +142,7 @@ export default function TenantStatementPage() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const tenantId = params.id;
+  const [copyResult, setCopyResult] = useState<WhatsAppOutcome | null>(null);
 
   /*
    * Which statement this is, in the URL.
@@ -250,11 +251,9 @@ export default function TenantStatementPage() {
   // See statementContext() above.
   const context = useMemo(() => (data ? statementContext(data) : null), [data]);
   const message = useMemo(() => (context ? buildStatementMessage(context) : ''), [context]);
-  // buildStatementWhatsAppLink builds the same message again internally and
-  // percent-encodes it, so this was the second full build per render.
   const whatsappHref = useMemo(
-    () => (context ? buildStatementWhatsAppLink(context) : ''),
-    [context],
+    () => (context ? waMeUrl(context.tenantPhone, message) : ''),
+    [context, message],
   );
 
   const header = (
@@ -345,9 +344,15 @@ export default function TenantStatementPage() {
 
   /** The figure this statement is about, and what to call it. */
   const headlineAmount = isMonth ? charged : outstanding;
-  const headlineLabel = isMonth ? `Total for ${monthLabel}` : 'Total outstanding';
+  const headlineLabel = isMonth ? `Electricity and charges for ${monthLabel}` : 'Electricity and charges still due';
 
   const nothingToShow = data.agreements.length === 0;
+  /*
+    Nothing on the sheet AND agreements exist that this reader cannot reach.
+    Distinguishes "settled" from "not mine to say" — see the empty state below.
+  */
+  const statement = data;
+  const allHidden = nothingToShow && (data.hidden_lease_count ?? 0) > 0;
 
   return (
     <div className="max-w-3xl">
@@ -369,37 +374,42 @@ export default function TenantStatementPage() {
               A statement is the longest message the app sends, which makes the
               two saved page loads worth the most here.
             */
-            onClick={(event) => {
-              if (
-                event.metaKey ||
-                event.ctrlKey ||
-                event.shiftKey ||
-                event.altKey ||
-                event.button !== 0
-              ) {
-                return;
-              }
-              if (!context) return;
-              if (openWhatsApp(context.tenantPhone, message) !== 'blocked') {
-                event.preventDefault();
-              }
-            }}
+            onClick={(event) => handleWhatsAppLinkClick(event, context.tenantPhone, message, setCopyResult)}
             variant="whatsapp"
             aria-label={`Send this statement to ${data.tenant_name} on WhatsApp`}
           >
             Send on WhatsApp
           </ExternalButtonLink>
         ) : null}
+        <span className="text-sm text-ink-muted" aria-live="polite">
+          {copyResult === 'copied' ? 'Copied to clipboard.' : copyResult === 'blocked' ? 'Could not copy the statement.' : null}
+        </span>
       </div>
 
       {nothingToShow ? (
-        <EmptyState
-          title={isMonth ? `Nothing was charged in ${monthLabel}` : 'Nothing is outstanding'}
-        >
-          {isMonth
-            ? 'No rent, electricity or charges were raised for this tenant that month. Pick another month above.'
-            : 'This tenant has paid everything raised against them.'}
-        </EmptyState>
+        /*
+          A statement is deliberately scoped to the agreements the reader can
+          reach — a manager holding one of three units gets a statement for that
+          one, by design. What is NOT allowed is asserting payment on the
+          strength of a scope. With every agreement on somebody else's property
+          there is nothing here to add up, and "has paid everything raised
+          against them" would be a claim about money this reader cannot see.
+        */
+        allHidden ? (
+          <EmptyState title="No agreements you can see">
+            {statement.hidden_lease_count === 1
+              ? 'This tenant’s agreement is on a property you do not manage, so there is no statement to draw here.'
+              : `This tenant’s ${statement.hidden_lease_count} agreements are on properties you do not manage, so there is no statement to draw here.`}
+          </EmptyState>
+        ) : (
+          <EmptyState
+            title={isMonth ? `No entries for ${monthLabel}` : 'No pending items'}
+          >
+            {isMonth
+              ? 'No rent, electricity or charges were raised for this tenant that month. Pick another month above.'
+              : 'There are no due rent reminders or unpaid bills on this statement.'}
+          </EmptyState>
+        )
       ) : (
         <article className="rounded-panel border border-line bg-surface p-6 print:rounded-none print:border-0 print:p-0">
           <header className="border-b border-line pb-4">
@@ -425,7 +435,15 @@ export default function TenantStatementPage() {
             <section key={agreement.lease_id} className="mt-5">
               <h2 className="text-[0.9375rem] font-semibold text-ink">{place(agreement)}</h2>
 
-              <table className="mt-2 w-full text-[0.9375rem]">
+              {(agreement.rent_months ?? []).length > 0 ? (
+                <ul className="mt-2 space-y-1 text-[0.9375rem] text-ink">
+                  {agreement.rent_months.map((month) => (
+                    <li key={month.period_start}>{statementRentLine(month, data.as_of)}</li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {agreement.lines.length > 0 ? <table className="mt-2 w-full text-[0.9375rem]">
                 <thead>
                   <tr className="border-b border-line text-left">
                     <th className="pb-2 font-semibold text-ink-muted">What for</th>
@@ -454,24 +472,24 @@ export default function TenantStatementPage() {
                   <tr className="border-t border-line">
                     <td colSpan={3} className="pt-2 font-medium text-ink-muted">
                       {isMonth
-                        ? `${place(agreement)} — ${monthLabel}`
-                        : `Outstanding on ${place(agreement)}`}
+                        ? `Bills for ${monthLabel}`
+                        : `Bills still due on ${place(agreement)}`}
                     </td>
                     <td className="numeric pt-2 text-right font-semibold text-ink">
                       {formatMoney(isMonth ? agreement.charged : agreement.outstanding)}
                     </td>
                   </tr>
                 </tfoot>
-              </table>
+              </table> : null}
             </section>
           ))}
 
-          <div className="mt-6 flex items-baseline justify-between border-t-2 border-line pt-3">
-            <span className="font-semibold text-ink">{headlineLabel}</span>
-            <span className="numeric text-lg font-semibold text-ink">
-              {formatMoney(headlineAmount)}
-            </span>
-          </div>
+          {headlineAmount > 0 ? (
+            <div className="mt-6 flex items-baseline justify-between border-t-2 border-line pt-3">
+              <span className="font-semibold text-ink">{headlineLabel}</span>
+              <span className="numeric text-lg font-semibold text-ink">{formatMoney(headlineAmount)}</span>
+            </div>
+          ) : null}
 
           {isMonth && stillDue < charged ? (
             <div className="mt-1.5 flex items-baseline justify-between text-[0.9375rem]">
@@ -489,7 +507,7 @@ export default function TenantStatementPage() {
             <div className="mt-3 rounded-control border border-line bg-sunken px-3 py-2.5 text-[0.9375rem]">
               <div className="flex items-baseline justify-between">
                 <span className="font-medium text-ink">
-                  Total outstanding on the account, including earlier months
+                  Electricity and charges still due on the account, including earlier months
                 </span>
                 <span className="numeric font-semibold text-ink">{formatMoney(outstanding)}</span>
               </div>
@@ -509,7 +527,7 @@ export default function TenantStatementPage() {
             <div className="mt-4">
               <SuccessNote>
                 <span className="font-semibold">{formatMoney(credit)} paid in advance.</span> It
-                will be used against future rent on the same agreement, and is not deducted from
+                will be used against future electricity and charges on the same agreement, and is not deducted from
                 the totals above.
               </SuccessNote>
             </div>

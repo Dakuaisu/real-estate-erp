@@ -46,11 +46,11 @@ insert into public.tenants (id, name, phone) values
   ('cccccccc-0000-0000-0000-000000000001', 'Anil Sharma',  '+919812345001'),
   ('cccccccc-0000-0000-0000-000000000002', 'Bharat Traders', '+919812345002');
 
-insert into public.leases (id, unit_id, tenant_id, rent_amount, due_day) values
+insert into public.leases (id, unit_id, tenant_id, due_day) values
   ('dddddddd-0000-0000-0000-000000000001', 'bbbbbbbb-0000-0000-0000-000000000001',
-   'cccccccc-0000-0000-0000-000000000001', 50000, 5),
+   'cccccccc-0000-0000-0000-000000000001', 5),
   ('dddddddd-0000-0000-0000-000000000002', 'bbbbbbbb-0000-0000-0000-000000000002',
-   'cccccccc-0000-0000-0000-000000000002', 90000, 5);
+   'cccccccc-0000-0000-0000-000000000002', 5);
 
 do $$
 begin
@@ -82,9 +82,17 @@ begin
   select count(*) into v_n from public.units;
   perform public._assert_num('pm1 sees only their unit', v_n, 1);
 
-  select count(*) into v_n from public.tenants;
-  perform public._assert_num('pm1 sees only their tenant', v_n, 1);
+  -- Every tenant, since 20260810000100 — a manager must be able to find anyone
+  -- in order to attach them to a unit. Phrased against the two fixture ids
+  -- rather than a bare count(*), which would drift silently the next time this
+  -- file gains a tenant.
+  select count(*) into v_n from public.tenants t
+    where t.id in ('cccccccc-0000-0000-0000-000000000001',
+                   'cccccccc-0000-0000-0000-000000000002');
+  perform public._assert_num('pm1 sees every tenant in the portfolio', v_n, 2);
 
+  -- The control: the widening was tenants-table-only. If it had reached leases
+  -- or units, these two would move with it.
   select count(*) into v_n from public.leases;
   perform public._assert_num('pm1 sees only their lease', v_n, 1);
 
@@ -149,11 +157,11 @@ begin
   -- A manager owns the commercial terms of leases on their own properties.
   -- Restored immediately so the assertions further down still see the fixture
   -- they were written against.
-  perform public._assert_rows('pm1 can change the rent amount on their own lease', $q$
-    update public.leases set rent_amount = 55000
+  perform public._assert_rows('pm1 can change the commercial terms on their own lease', $q$
+    update public.leases set deposit = 55000
     where id = 'dddddddd-0000-0000-0000-000000000001'
   $q$, 1);
-  update public.leases set rent_amount = 50000
+  update public.leases set deposit = null
     where id = 'dddddddd-0000-0000-0000-000000000001';
 
   perform public._assert_rows('pm1 can end their own lease', $q$
@@ -222,6 +230,46 @@ begin
             '33333333-3333-3333-3333-333333333333')
   $q$, 1);
 
+  -- A TENANT document, so the "pm2 still cannot see that tenant's documents"
+  -- control below is about tenant scope rather than property scope. Without a
+  -- tenant-type row in the fixture that assertion counts zero either way and
+  -- guards nothing — which is what it did before 20260810000100 made the
+  -- distinction load-bearing.
+  perform public._assert_rows('pm1 can attach a document to their own tenant', $q$
+    insert into public.documents (entity_type, entity_id, drive_file_id, file_name, uploaded_by)
+    values ('tenant', 'cccccccc-0000-0000-0000-000000000001', 'f3', 'pan.pdf',
+            '33333333-3333-3333-3333-333333333333')
+  $q$, 1);
+
+  /*
+   * Correcting a charge amount is a manager's to make.
+   *
+   * lease_charges_update has always allowed it (20260731000400:659-669) — what
+   * was missing was any control in the app that issued the UPDATE, so the only
+   * route to a corrected figure was Remove-and-re-add, and Remove is owner-only.
+   * Asserted here so the capability the panel now depends on cannot be narrowed
+   * to owner-only without this failing.
+   */
+  perform public._assert_rows('pm1 can add a charge to their own lease', $q$
+    insert into public.lease_charges (lease_id, name, category, amount, start_month)
+    values ('dddddddd-0000-0000-0000-000000000001', 'CAM', 'cam', 2000, '2026-08-01')
+  $q$, 1);
+
+  perform public._assert_rows('pm1 can correct that charge''s amount', $q$
+    update public.lease_charges set amount = 20000
+     where lease_id = 'dddddddd-0000-0000-0000-000000000001' and name = 'CAM'
+     returning id
+  $q$, 1);
+
+  -- And deleting it is still not theirs to do: ASSUMPTIONS 2.6c draws the line
+  -- at removing money from a balance, not at correcting a figure. A DELETE the
+  -- USING clause filters out is zero rows, not an error.
+  perform public._assert_no_rows('but not delete it', $q$
+    delete from public.lease_charges
+     where lease_id = 'dddddddd-0000-0000-0000-000000000001' and name = 'CAM'
+     returning id
+  $q$);
+
   -- USING-clause denials are silent: the statement simply matches nothing.
   perform public._assert_no_rows('pm1 update of another lease matches no rows', $q$
     update public.leases set expected_payment_date = '2026-09-09'
@@ -250,12 +298,41 @@ begin
   select count(*) into v_n from public.properties;
   perform public._assert_num('pm2 sees exactly 1 property', v_n, 1);
 
+  -- Inverted by 20260810000100: the owner's decision is that every manager can
+  -- see every tenant, so that a tenant may hold agreements under more than one
+  -- manager. What follows are the controls proving that is ALL it opened.
   select count(*) into v_n from public.tenants t
     where t.id = 'cccccccc-0000-0000-0000-000000000001';
-  perform public._assert_num('pm2 cannot see the other manager''s tenant', v_n, 0);
+  perform public._assert_num('pm2 can see the other manager''s tenant', v_n, 1);
 
+  -- Seeing the row is not reaching the person. The name and number come back
+  -- real — asserted so a future masked-column implementation cannot pass this
+  -- by returning a blank row.
+  perform public._assert_text(
+    'pm2 sees that tenant''s real name',
+    (select t.name from public.tenants t
+      where t.id = 'cccccccc-0000-0000-0000-000000000001'),
+    'Anil Sharma');
+
+  -- THE CONTROL for the document boundary. my_tenant_ids() was deliberately
+  -- left alone, so documents_select still refuses. If someone "simplifies" the
+  -- change by widening my_tenant_ids() instead of tenants_select, this is the
+  -- assertion that fails — and it is the whole point of the narrow version.
   select count(*) into v_n from public.documents;
-  perform public._assert_num('pm2 cannot see the other manager''s documents', v_n, 0);
+  perform public._assert_num('pm2 still cannot see that tenant''s documents', v_n, 0);
+
+  -- THE CONTROL for editing. tenants_update is untouched, and a row the USING
+  -- clause filters out is zero rows rather than an error — hence _assert_no_rows
+  -- and not _assert_denied (00_test_helpers.sql:50-53).
+  perform public._assert_no_rows(
+    'pm2 cannot edit that tenant',
+    $q$update public.tenants set phone = '+919990009999'
+        where id = 'cccccccc-0000-0000-0000-000000000001' returning id$q$);
+
+  -- And the control that it did not carry the agreements with it.
+  select count(*) into v_n from public.leases l
+    where l.tenant_id = 'cccccccc-0000-0000-0000-000000000001';
+  perform public._assert_num('pm2 cannot see that tenant''s leases', v_n, 0);
 
   select count(*) into v_n from public.payments;
   perform public._assert_num('pm2 cannot see the other manager''s payments', v_n, 0);
@@ -349,8 +426,8 @@ begin
     insert into public.properties (name, type) values ('New Wing', 'industrial')
   $q$, 1);
 
-  perform public._assert_rows('owner_admin can change the rent amount', $q$
-    update public.leases set rent_amount = 55000
+  perform public._assert_rows('owner_admin can change the commercial terms', $q$
+    update public.leases set deposit = 55000
     where id = 'dddddddd-0000-0000-0000-000000000001'
   $q$, 1);
 
@@ -394,8 +471,23 @@ begin
   perform public._assert_num('revoked manager sees no properties', v_n, 0);
   select count(*) into v_n from public.leases;
   perform public._assert_num('revoked manager sees no leases', v_n, 0);
+  /*
+   * Inverted by 20260810000100, and worth being precise about what this block
+   * models: it deletes property ASSIGNMENTS. The profile is untouched, so this
+   * user is still serving staff — they simply have no buildings today. Under the
+   * owner's decision they keep the directory, which is what lets somebody hand
+   * them a property tomorrow and have them place a tenant on it immediately.
+   *
+   * Real revocation is `access_revoked_at`, a different mechanism with a
+   * different block (see "a still-valid token stops working" below). That is
+   * where the tenant list must come back empty, and where the assertion proving
+   * this policy resolves through current_actor() now lives.
+   *
+   * The properties/leases/documents assertions around this one are the controls:
+   * losing every assignment still takes away everything hanging off a property.
+   */
   select count(*) into v_n from public.tenants;
-  perform public._assert_num('revoked manager sees no tenants', v_n, 0);
+  perform public._assert_num('a manager with no assignments still sees the directory', v_n, 2);
   select count(*) into v_n from public.documents;
   perform public._assert_num('revoked manager sees no documents', v_n, 0);
   select count(*) into v_n from public.get_follow_up_today('2026-07-30');
@@ -573,15 +665,20 @@ begin
   returning id into v_tenant;
   perform public._assert('a tenant comes back', v_tenant is not null);
 
-  insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
-  values (v_unit, v_tenant, 25000, 5)
+  insert into public.leases (unit_id, tenant_id, due_day)
+  values (v_unit, v_tenant, 5)
   returning id into v_lease;
   perform public._assert('a lease comes back', v_lease is not null);
 
   insert into public.rent_dues (lease_id, period_start, period_end, due_date, amount, kind)
   values (v_lease, '2026-06-01', '2026-06-30', '2026-06-05', 25000, 'rent')
   returning id into v_id;
-  perform public._assert('a rent period comes back', v_id is not null);
+  perform public._assert('a legacy ledger due comes back', v_id is not null);
+
+  insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+  values (v_lease, '2026-06-01', '2026-06-30', '2026-06-05')
+  returning id into v_id;
+  perform public._assert('a rent reminder comes back from the owner insert', v_id is not null);
 
   insert into public.payments (lease_id, amount, paid_date, mode, logged_by)
   values (v_lease, 5000, current_date, 'UPI', '11111111-1111-1111-1111-111111111111')
@@ -686,12 +783,118 @@ begin
 
   -- Zero rent stays legal on purpose: a rent-free fit-out period is a real thing.
   perform public._assert_rows('a zero-rent lease is still allowed', $q$
-    insert into public.leases (unit_id, tenant_id, rent_amount, due_day)
+    insert into public.leases (unit_id, tenant_id, due_day)
     values ('bbbbbbbb-0000-0000-0000-00000000000f',
-            'cccccccc-0000-0000-0000-000000000001', 0, 5)
+            'cccccccc-0000-0000-0000-000000000001', 5)
   $q$, 1);
 end $$;
 reset role;
+
+
+\echo ''
+\echo '=== rent reminders: read and tick boundaries ===================='
+savepoint rent_reminder_scope;
+-- Keep the other suites' fixture counts unchanged.
+insert into public.property_assignments (user_id, property_id)
+values ('33333333-3333-3333-3333-333333333333', 'aaaaaaaa-0000-0000-0000-000000000001')
+on conflict do nothing;
+insert into public.rent_periods (lease_id, period_start, period_end, due_date, settled_at)
+values
+  ('dddddddd-0000-0000-0000-000000000001', '2026-04-01', '2026-04-30', '2026-04-05', now()),
+  ('dddddddd-0000-0000-0000-000000000001', '2026-05-01', '2026-05-31', '2026-05-05', null),
+  ('dddddddd-0000-0000-0000-000000000002', '2026-04-01', '2026-04-30', '2026-04-05', now()),
+  ('dddddddd-0000-0000-0000-000000000002', '2026-05-01', '2026-05-31', '2026-05-05', null),
+  ('dddddddd-0000-0000-0000-000000000002', '2026-06-01', '2026-06-30', '2026-06-05', null);
+insert into auth.users (id, email)
+values ('99999999-9999-9999-9999-999999999998', 'profileless@example.test');
+update public.profiles set access_revoked_at = now()
+where id = '44444444-4444-4444-4444-444444444444';
+
+set local role authenticated;
+do $$
+declare
+  v_lease constant uuid := 'dddddddd-0000-0000-0000-000000000001';
+  v_insert constant text := format($sql$
+    insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+    values (%L, '2026-06-01', '2026-06-30', '2026-06-05')
+  $sql$, v_lease);
+  v_insert_new constant text := format($sql$
+    insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+    values (%L, '2026-07-01', '2026-07-31', '2026-07-05')
+  $sql$, v_lease);
+  v_tick constant text := format($sql$
+    update public.rent_periods set settled_at = now() where lease_id = %L and period_start = '2026-05-01'
+  $sql$, v_lease);
+  v_undo constant text := format($sql$
+    update public.rent_periods set settled_at = null where lease_id = %L and period_start = '2026-04-01'
+  $sql$, v_lease);
+  v_delete constant text := format($sql$
+    delete from public.rent_periods where lease_id = %L and period_start = '2026-06-01'
+  $sql$, v_lease);
+  r record;
+begin
+  perform set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', true);
+  perform public._assert_num('owner sees both properties’ reminders',
+    (select count(*) from public.rent_periods where lease_id in (v_lease, 'dddddddd-0000-0000-0000-000000000002')), 5);
+  perform public._assert_rows('owner can add a reminder', v_insert, 1);
+  perform public._assert_rows('owner can tick a reminder', v_tick, 1);
+  perform public._assert_rows('owner can undo a tick', v_undo, 1);
+  -- Restore the month state before testing manager permissions below.
+  update public.rent_periods set settled_at = now() where lease_id = v_lease and period_start = '2026-04-01';
+  update public.rent_periods set settled_at = null where lease_id = v_lease and period_start = '2026-05-01';
+
+  for r in select * from (values
+    ('accountant', '22222222-2222-2222-2222-222222222222', 6),
+    ('revoked manager', '44444444-4444-4444-4444-444444444444', 0),
+    ('signed-in user without profile', '99999999-9999-9999-9999-999999999998', 0)
+  ) as roles(label, uid, visible)
+  loop
+    perform set_config('request.jwt.claim.sub', r.uid, true);
+    perform public._assert_num(r.label || ': reminder visibility',
+      (select count(*) from public.rent_periods where lease_id in (v_lease, 'dddddddd-0000-0000-0000-000000000002')), r.visible);
+    perform public._assert_denied(r.label || ': cannot insert a reminder', v_insert_new);
+    perform public._assert_no_rows(r.label || ': cannot tick', v_tick);
+    perform public._assert_no_rows(r.label || ': cannot undo', v_undo);
+    perform public._assert_no_rows(r.label || ': cannot delete', v_delete);
+  end loop;
+
+  perform set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', true);
+  perform public._assert_num('assigned manager sees the reminders for their property',
+    (select count(*) from public.rent_periods where lease_id = v_lease), 3);
+  perform public._assert_num('manager of another property cannot see its reminder',
+    (select count(*) from public.rent_periods where lease_id = 'dddddddd-0000-0000-0000-000000000002'), 0);
+  perform public._assert_denied('assigned manager cannot add a reminder', v_insert_new);
+  perform public._assert_rows('assigned manager can tick', v_tick, 1);
+  perform public._assert_denied('assigned manager cannot undo a tick', v_undo);
+  perform public._assert_no_rows('assigned manager cannot delete', v_delete);
+  perform public._assert_denied('out-of-scope manager cannot add a reminder',
+    replace(v_insert_new, v_lease::text, 'dddddddd-0000-0000-0000-000000000002'));
+  perform public._assert_no_rows('out-of-scope manager cannot tick',
+    replace(v_tick, v_lease::text, 'dddddddd-0000-0000-0000-000000000002'));
+  perform public._assert_no_rows('out-of-scope manager cannot undo a tick',
+    replace(v_undo, v_lease::text, 'dddddddd-0000-0000-0000-000000000002'));
+  perform public._assert_no_rows('out-of-scope manager cannot delete',
+    replace(v_delete, v_lease::text, 'dddddddd-0000-0000-0000-000000000002'));
+
+  perform set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', true);
+  perform public._assert_rows('owner can delete a reminder', v_delete, 1);
+end $$;
+
+reset role;
+set local role anon;
+do $$
+begin
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform public._assert_denied('anon cannot read reminders', 'select count(*) from public.rent_periods');
+  perform public._assert_denied('anon cannot insert a reminder', $sql$
+    insert into public.rent_periods (lease_id, period_start, period_end, due_date)
+    values ('dddddddd-0000-0000-0000-000000000001', '2026-07-01', '2026-07-31', '2026-07-05')
+  $sql$);
+  perform public._assert_denied('anon cannot tick', 'update public.rent_periods set settled_at = now() where settled_at is null');
+  perform public._assert_denied('anon cannot undo', 'update public.rent_periods set settled_at = null where settled_at is not null');
+  perform public._assert_denied('anon cannot delete', 'delete from public.rent_periods');
+end $$;
+rollback to savepoint rent_reminder_scope;
 
 
 \echo ''
@@ -726,14 +929,15 @@ begin
     'electricity_readings',
     'lease_parties',
     'deposit_entries',
-    'lease_charges'
+    'lease_charges',
+    'rent_periods'
   ]
   loop
     execute format('select count(*) from public.%I', v_table) into v_n;
     v_read := v_read + 1;
   end loop;
 
-  perform public._assert_num('service_role can read every table', v_read, 15);
+  perform public._assert_num('service_role can read every table', v_read, 16);
 
   -- Bypassing RLS means it sees the whole portfolio regardless of assignments.
   select count(*) into v_n from public.profiles;
@@ -891,11 +1095,16 @@ begin
     'public.get_property_month_sheet(uuid, date)',
     'public.get_tenant_statement(uuid, date)',
     'public.set_property_assignments(uuid, uuid[])',
-    'public.rent_generation_health(date)'
+    'public.rent_generation_health(date)',
+    -- Added by 20260810000100. tenant_lease_totals() backs the "agreements you
+    -- cannot see" count on the tenant screens; is_my_tenant() lets the upload
+    -- route refuse before it touches Google Drive.
+    'public.tenant_lease_totals()',
+    'public.is_my_tenant(uuid)'
   ]) sig
   where has_function_privilege('authenticated', sig::regprocedure, 'execute');
 
-  perform public._assert_num('authenticated keeps the functions the app calls', n, 13);
+  perform public._assert_num('authenticated keeps the functions the app calls', n, 15);
 
   -- A browser session still cannot run either scheduled job.
   perform public._assert('authenticated cannot run the rent-due job',
@@ -1004,7 +1213,19 @@ begin
   perform public._assert_num('no units', (select count(*) from public.units), 0);
   perform public._assert_num('no leases', (select count(*) from public.leases), 0);
   perform public._assert_num('no payments', (select count(*) from public.payments), 0);
+  /*
+   * This one carries more weight since 20260810000100 than it looks. The new
+   * tenants_select has only two disjuncts and the second is the whole directory,
+   * so this assertion IS the proof that it resolves through current_actor()
+   * rather than a bare auth.uid(). Written as `(select auth.uid()) is not null`
+   * the policy would pass every other assertion in this file and hand the entire
+   * tenant list — names, mobile numbers, email — to somebody whose access was
+   * withdrawn, for as long as their already-issued token stayed valid. Which is
+   * exactly the scenario this block exists to test.
+   */
   perform public._assert_num('no tenants', (select count(*) from public.tenants), 0);
+  perform public._assert_num('and nothing from tenant_lease_totals either',
+    (select count(*) from public.tenant_lease_totals()), 0);
   perform public._assert_num('no documents', (select count(*) from public.documents), 0);
   perform public._assert_text('and no role at all', public.current_app_role()::text, null);
 
@@ -1163,6 +1384,43 @@ begin
      and entity_id = 'cccccccc-0000-0000-0000-000000000001'
      and actor = '33333333-3333-3333-3333-333333333333';
   perform public._assert_num('changing a tenant''s number names who did it', v_n, 1);
+end $$;
+reset role;
+
+
+\echo '=== complete assignment sets beyond the row cap ================='
+insert into public.properties (id, name, type)
+select ('f1000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid,
+       'Staff fixture ' || n, 'residential'
+from generate_series(1, 651) n;
+insert into public.property_assignments (user_id, property_id)
+select manager.id, p.id from public.properties p
+cross join (values ('33333333-3333-3333-3333-333333333333'::uuid),
+                   ('44444444-4444-4444-4444-444444444444'::uuid)) manager(id)
+where p.name like 'Staff fixture %';
+
+set local role authenticated;
+do $$
+declare
+  v_manager constant uuid := '44444444-4444-4444-4444-444444444444';
+  v_ids uuid[];
+  v_before jsonb;
+begin
+  perform set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', true);
+  -- Mirror the Staff read's stable page order. This manager's complete set
+  -- straddles the first 1,000 rows and the subsequent page.
+  with pages as (
+    (select * from public.property_assignments order by user_id, property_id limit 1000)
+    union all
+    (select * from public.property_assignments order by user_id, property_id offset 1000)
+  )
+  select array_agg(property_id order by property_id) into v_ids from pages where user_id = v_manager;
+  select jsonb_agg(to_jsonb(a) order by user_id, property_id) into v_before from public.property_assignments a;
+  perform public._assert('fixture has more than 1,000 assignments', jsonb_array_length(v_before) > 1000);
+  perform public._assert_num('unchanged set contains every assigned property',
+    public.set_property_assignments(v_manager, v_ids), cardinality(v_ids));
+  perform public._assert('saving the complete unchanged set preserves every assignment',
+    (select jsonb_agg(to_jsonb(a) order by user_id, property_id) from public.property_assignments a) = v_before);
 end $$;
 reset role;
 

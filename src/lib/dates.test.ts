@@ -239,6 +239,20 @@ describe('the money a person actually types', () => {
 });
 
 describe('friendlyDbError', () => {
+  it.each([
+    ['duplicate key violates "rent_periods_lease_period_uk"', 'A rent period for that month already exists'],
+    ['update violates "leases_expected_date_horizon_chk"', 'within the next two years'],
+    ['duplicate key violates "electricity_readings_lease_period_uk"', 'A meter reading already exists'],
+    ['new row violates "lease_parties_phone_chk"', 'phone number with a country code'],
+    ['This agreement has already been renewed', 'Open the replacement agreement'],
+    ['Whether an agreement has been renewed is set by renewing it, not by hand', 'set by renewing it, not by hand'],
+    ['Only the owner can undo a rent tick', 'Only the owner can undo a rent tick'],
+    ['A rent tick cannot be re-dated or re-assigned. Ask the owner to undo it', 'Ask the owner to undo it'],
+  ])('explains %s', (raw, expected) => {
+    expect(friendlyDbError(raw)).toContain(expected);
+    expect(friendlyDbError(raw)).not.toContain('(ref ');
+  });
+
   it('names the duplicate-payment guards rather than showing a reference', () => {
     const dup =
       'duplicate key value violates unique constraint "payments_no_same_day_duplicate"';
@@ -324,9 +338,9 @@ describe('friendlyDbError', () => {
 
   it('never puts schema detail on the screen', () => {
     const raw =
-      'null value in column "rent_amount" of relation "leases" violates not-null constraint';
+      'null value in column "due_day" of relation "leases" violates not-null constraint';
     const shown = friendlyDbError(raw);
-    expect(shown).not.toContain('rent_amount');
+    expect(shown).not.toContain('due_day');
     expect(shown).not.toContain('relation');
 
     const unmapped = 'function public.some_internal_helper(uuid) does not exist';
