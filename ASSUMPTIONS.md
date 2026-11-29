@@ -7,11 +7,39 @@ exactly where to change it.
 Read section 2 first — those are the calls most likely to be wrong about how the
 business actually works.
 
+## Owner decisions: 16 and 22 August 2026
+
+**16 August — a building sets the default electricity rate.** The new-lease
+form suggests the property's rate, and staff can clear it or set an override.
+Changing the building rate updates active leases still on its old non-null
+rate. It leaves ended leases, overrides, and non-sub-metered leases alone. The
+migration chooses the most common non-null active lease rate for buildings that
+already have one. Each reading keeps its own billed rate; a building change
+does not re-price past bills. See `20260816000100_property_electricity_rate.sql`.
+
+**22 August — retire rent amounts, with no in-database rent archive.** Rent is a
+calendar month in `rent_periods`, not a rupee due in `rent_dues`. Owner and
+assigned manager can mark rent received; only the owner can undo. A tick says
+who marked receipt and when, not how much was paid or on what date. A note can
+describe a part payment, but it is not a balance or a receipt. The agreement
+and the pre-retirement export hold the historical figures outside this app;
+audit rows are not a guaranteed archive. Electricity and charges retain the
+lease-level FIFO ledger. `20260822000800_retire_rent_amounts.sql` is the
+irreversible step. See also the pre-application guard in the local checkout:
+money already applied to rent must not become credit for other bills. Whether
+the retirement already ran on a populated database and whether/how to keep,
+exclude, or reconcile the historical receipts are unresolved owner decisions.
+Rent-free agreements and early rent receipts also need a product decision.
+
 ---
 
 ## 1. Section 13 defaults, applied as instructed
 
-**1.1 Overpayment is held as a credit and auto-nets against the next rent period.**
+**1.1 Historical: overpayment auto-netted against the next rent period.**
+Superseded for rent on 22 August. Any ledger credit applies to future
+electricity and charges on the same lease. The payment form refuses amounts
+above current bills due; rent is marked separately.
+
 Implemented with no extra machinery at all: payments are recorded against the
 lease and never allocated to a specific `rent_due`, so `get_lease_balance` builds
 its pool from the sum of every payment. A credit is simply pool left over after
@@ -109,6 +137,17 @@ tenancy — and deleting anything that takes money off a balance (a due, a depos
 entry, a charge rule, a guarantor) stays with the owner. Correcting a figure is an
 update, which both roles can do.
 
+*That last sentence was policy but not practice until 10 August.* The charges
+panel offered no update control at all, so correcting a mistyped amount meant
+Remove-and-re-add — and Remove is Owner/Admin only, which left a property manager
+unable to correct their own typing error by any route. Even an owner hit
+`lease_charges_lease_name_uk` on the re-add and had to rename the charge, changing
+the label on every future ledger line. `LeaseChargesPanel` now has a **Correct
+amount** control, available to both roles, issuing the UPDATE
+`lease_charges_update` always allowed. Months already raised keep the old figure —
+`raise_new_charge_trg` is AFTER INSERT only, and re-pricing lines already raised
+is the failed attempt recorded in 5.25 that put settled tenants back into arrears.
+
 **2.6b Recording a meter reading follows the same rule as logging a payment** —
 Owner/Admin and the assigned property manager. Deleting a reading is Owner/Admin
 only, because deleting it removes the charge from the tenant's balance. Correcting
@@ -121,6 +160,48 @@ audit log keeps a real actor name against past actions. Restoring access unbans
 them but does not restore assignments — those are re-granted explicitly, which
 seemed safer than silently handing back the old scope.
 *Where:* `setAccessRevoked` in `src/app/(app)/users/actions.ts`.
+
+**2.8 Every member of staff sees every tenant, and may attach any of them to a
+unit of their own.** *(Owner decision, 10 August. Migration
+`20260810000100_tenant_directory_portfolio_wide.sql`.)*
+
+A tenant is expected to hold agreements on several properties, under different
+managers, and a manager cannot place somebody they cannot find. `tenants_select`
+is therefore the whole directory to anyone with a live profile, and the
+`tenant_id in my_tenant_ids()` clause is gone from `leases_insert`.
+
+What did **not** change, and the change is written the narrow way so that it
+does not: `my_tenant_ids()` still gates `documents_select/insert/update` for
+tenants, and `tenants_update` still asks `created_by = auth.uid() or
+can_access_tenant(id)`. Seeing a tenant is name and contact. It is not their ID
+proofs, not their other agreements, not their balance, and not the right to edit
+their record.
+
+**The accepted loss, stated plainly.** `20260808000500` added that
+`leases_insert` clause after reproducing an escalation: a manager creates an
+empty unit on their own property, attaches a tenant who leases elsewhere, and
+thereby gains `can_access_tenant() = true` — which carries tenant UPDATE and
+document read/insert/update. Removing the clause reopens exactly that path, and
+it is permanent, because `leases_delete` is Owner/Admin only and
+`my_leased_tenant_ids()` counts ended leases. This is not an oversight; "a
+manager may attach any tenant" and "a manager cannot reach a tenant they were
+not given" cannot both hold. What is left is attribution: the lease INSERT
+writes an `audit_log` row naming the actor. Asserted out loud in
+`07_hardening_test.sql`, next to the control tenant that is never attached.
+
+**The honesty consequence.** `get_tenant_directory()`, `get_tenant_page()` and
+`get_tenant_statement()` are SECURITY INVOKER, so their joins stay RLS-scoped —
+which is right, and which means a tenant leasing only elsewhere comes back with
+no agreements and a zero balance. Drawn as-is that says "no lease yet" and
+"settled", both false, on the screen the office uses to decide who to chase.
+All three functions therefore also return `hidden_lease_count`, and every screen
+branches on it. It is a count and not a flag on purpose: the mixed case — one
+agreement here, one under another manager — is the whole point of the decision,
+and a boolean reads false for it while the balance shown is short.
+
+*To narrow it again:* restore the two policies from
+`20260803000500_tenant_reach.sql:95` and `20260808000500_audit_fixes_2.sql:62`.
+Nothing else has to move; `my_tenant_ids()` was never touched.
 
 ---
 
@@ -153,7 +234,10 @@ generates a due date of 28 or 29 February. Tested.
 
 **3.4 Rent period convention:** a period is the calendar month containing its due
 date — `period_start` is the 1st, `period_end` the last day, `due_date` is the
-clamped `due_day`. The spec did not specify this.
+clamped `due_day`, not before the lease starts. This calendar rule still
+applies; the priced `rent_dues` representation is superseded by the unpriced
+`rent_periods` reminder. Use **Add an earlier rent period** to add a missing
+month, then mark it received if applicable.
 
 **3.5 An expected payment date also resolves when the tenant pays, not just when
 the date elapses.** Section 5 says a history row is written "when
@@ -166,10 +250,10 @@ deliberately does not clear it. Tested both ways.
 
 **3.6 The follow-up list does not filter on lease status.** Section 7.3 says to
 show a lease "if, and only if" two conditions hold, and lease status is not one of
-them — so a tenant who has moved out still owing money still appears, marked
-"Lease ended". Rent generation, by contrast, is active-leases-only. If ended
-leases should drop off the list instead, add a status filter to the `scoped` CTE in
-`get_follow_up_today`.
+them — so a tenant who has moved out and still owes bills or rent appears,
+marked "Lease ended". New reminders are normally raised for active leases;
+closed predecessor agreements can still receive reminders within their term
+when they were renewed in advance (§5.26).
 
 **3.7 The database timezone is set to `Asia/Kolkata`.** Everything here turns on
 the word "today", and with a UTC database the follow-up list would still show
@@ -211,14 +295,15 @@ blank property names, unit labels, tenant names, staff names, payment modes and
 document file names, and a payment dated in the future (which would otherwise count
 money that has not arrived and drop the tenant off the follow-up list early).
 
-`leases.rent_amount` deliberately stays `>= 0` rather than `> 0`. A zero-rent lease
-is a real arrangement — a rent-free fit-out period, a caretaker in a unit — and it
-behaves correctly end to end: zero-amount periods generate, and the FIFO walk marks
-them paid. Blocking it would remove a legitimate case to guard against a typo the
-form already catches.
+Historically `leases.rent_amount` allowed zero to represent rent-free arrangements
+(a fit-out period or a caretaker). The column was retired on 22 August. The
+reminder model has no equivalent yet; handling rent-free leases remains an owner
+decision.
 
-**3.13 Electricity is charged as a second `rent_dues` row, not as a parallel
-ledger.** *(Added on request, 30 July. Migration `20260730000800_electricity.sql`.)*
+**3.13 Electricity is charged as a `rent_dues` row, not as a parallel ledger.**
+*(Added on request, 30 July. Migration `20260730000800_electricity.sql`.)*
+The ledger is still shared with other charges. The earlier rule that a payment
+settles rent first was superseded on 22 August: rent ticks do not take part in FIFO.
 
 `rent_dues` gained a `kind` column (`rent` | `electricity`) and the uniqueness rule
 widened from one row per period to one row per period per kind. Everything else
@@ -228,12 +313,11 @@ balance breakdown already itemises them. A separate electricity ledger would hav
 needed its own allocation routine, its own outstanding calculation, its own overdue
 rule, and a rule deciding which of the two a payment settles first.
 
-Within a month, **rent settles before electricity**. The enum is declared
-rent-first and the FIFO walk orders by `(due_date, period_start, kind, id)`, so a
-part payment clears the rent first. That is a judgement call: rent is the
-obligation that ends a tenancy if unpaid. *To reverse it,* swap the enum's
-declaration order — both `get_lease_balance` and `get_follow_up_today` sort by it
-and the randomised cross-check in `04_electricity_test.sql` holds them together.
+In the old model, rent settled before electricity within a month. The enum is
+declared rent-first and the FIFO walk orders by `(due_date, period_start, kind, id)`.
+Some synthetic fixtures still check that historical ordering. In the current app,
+meter and other charge lines are the amount-bearing items and rent receipts are
+recorded separately as ticks.
 
 Three further decisions worth reviewing:
 
@@ -243,15 +327,15 @@ Three further decisions worth reviewing:
 - **A meter that goes backwards is rejected** rather than producing a credit. A
   replaced meter or a transposed digit both need a human, not a negative bill.
 - **Each reading snapshots its own rate.** Changing `leases.electricity_rate`
-  never re-prices a month already billed, matching the rule `rent_dues.amount`
-  already follows for rent. `electricity_rate` is nullable, and NULL means "not
+  never re-prices a month already billed. `electricity_rate` is nullable, and NULL means "not
   sub-metered" — the electricity UI stays hidden rather than showing a zero.
 
 **3.15 Charges are recurring rules or one-off lines, and the two are stored
 differently.** *(Added on request, 31 July. `20260731000400_charges.sql`.)*
 
 A recurring charge — CAM, parking — is a **rule** in `lease_charges`, set per
-lease, and rent-due generation raises a line from it each month. A one-off is not
+lease. Since 22 August generation raises its ledger line alongside the
+unpriced reminder rather than a priced rent due. A one-off is not
 a rule and has nothing to repeat, so it is written straight into `rent_dues` as a
 row of kind `charge` with a label and no definition behind it. Both land in
 `rent_dues`, so FIFO allocation, the follow-up list and the balance breakdown all
@@ -261,15 +345,15 @@ Three consequences worth knowing:
 
 - **A new recurring charge applies from the current month, and only if that month
   has already been billed.** Back-dating a charge to January does not raise a
-  lonely January line; and a charge on a month with no rent line yet waits for
+  lonely January line; and a charge on a month with no rent reminder yet waits for
   generation, so rent and charges appear together. This is also what keeps a
   renewed agreement genuinely empty on day one.
 - **Changing the amount affects future months.** Months already raised keep what
-  they were raised with, the same rule rent follows.
+  they were raised with.
 - **Stopping or deleting a rule does not unbill it.** The lines it already raised
   are real debts; deleting the rule unlinks them and leaves the label, so the
-  ledger still reads correctly. Removing an individual line is a separate,
-  owner-only act.
+  ledger still reads correctly. To correct a billed line, give the owner the
+  lease, month and charge name; the app does not edit existing charge lines.
 
 **3.16 There are no late fees, deliberately.** Interest charged automatically
 would raise money against tenants staff had every intention of letting off, and
@@ -1615,31 +1699,52 @@ the two forms with no double-submit guard have one; the export is bounded and
 its month validated; `unsafe-eval` is out of the production CSP; and
 `.env.example` is committable.
 
+**Deferred at first, then done — 10 August, in `20260808000900`.**
+
+*A7 — five attribution triggers exempted the service key.* Deferred on the
+grounds that making the guard bite might put the document upload route behind
+something untraced. Half of that was right and half was laziness, so both halves
+were checked rather than assumed. It IS more than the one-line predicate swap it
+looked like: `request_role_name()` being non-null does not by itself refuse
+service_role, because the next line waves through anyone whose `auth.uid()` is
+null — which service_role always is. Both lines had to move. And the upload route
+was never at risk: it writes `documents`, guarded by
+`enforce_document_update_column_scope`, not by this. The five tables carrying
+`enforce_actor_column` are `tenants`, `lease_charges`, `lease_parties`,
+`electricity_readings` and `deposit_entries`, and every `createAdminClient` call
+site was traced — they touch `documents`, `profiles` and the `generate_rent_dues`
+RPC, none of which is one of the five.
+
+*A9 — first-partial-month FIFO inversion.* Fixed, and it is not entangled with
+the proration decision after all: clamping a due date to the tenancy only stops a
+date being earlier than the agreement it belongs to. It gives away nothing and
+charges nothing extra, which is what proration would have to decide. The first
+attempt broke `04_electricity_test` with a not-null violation — a plpgsql
+`SELECT INTO` matching no row assigns NULL rather than leaving the variable
+alone, so the `start_date is not null` filter nulled the due date instead of
+skipping the clamp. The shipped version wraps it in `coalesce` with no filter,
+since `greatest()` already ignores a null argument.
+
+*The `?drive_warning=` free text*, introduced by the previous round's own Drive
+warning work, is now a code — `src/lib/drive-warning.ts` maps
+`'link' | 'reconnect' | 'later'` to wording and returns null for anything
+unrecognised, so attacker-chosen text cannot reach a trusted banner. Also done in
+the same pass: `import 'server-only'` on `drive.ts` (with a Vitest alias stub in
+`src/test/server-only-stub.ts`) and the `propertys/createDriveFolder` log-tag
+typo.
+
 **Left deliberately, with reasons.**
 
-*A7 — five attribution triggers still use `request_is_end_user()`.* Real, and
-the same shape as the lease-guard bug fixed in 20260808000700. Not fixed here
-because the change is not the one-line swap it looks like: `enforce_actor_column`
-falls through to `auth.uid() is null` immediately afterwards, so simply changing
-the predicate does nothing, and making it actually bite would put the document
-upload route — which writes `uploaded_by` through the admin client — behind a
-guard nobody has traced. Not reachable from a browser today. This session has
-twice shipped a guard that was widened without checking every caller, and this
-is precisely that shape again.
-
-*A9 — first-partial-month FIFO inversion.* An electricity reading or charge
-recorded before the month's rent row exists computes an unclamped fallback due
-date, so it can settle before rent. Real, narrow, and the fix belongs with the
-proration decision that is still open (5.23) rather than ahead of it.
-
-*A13 — a preset `?unitId` outside a truncated picker is dropped.* Only reachable
-above 1000 units. The right fix is the filterable combobox the audit also
-recommends, not a patch to the truncation.
+*A13 — a preset `?unitId` outside a truncated picker is dropped.* The preset case
+is patched so the notice's own advice works. The general fix is the filterable
+combobox the audit also recommends, not more patching of the truncation — only
+reachable above 1000 units.
 
 *A12 — five high-severity advisories reachable only through a Next 16 upgrade.*
 A breaking major version is not a ship-day change. Tracked, not done.
 
 *The S4 sweep* — audit rows for `property_assignments` carrying `entity_id =
-null`, the three coexisting "is this a person" predicates, `import 'server-only'`
-on two modules, magic-byte checks that accept any RIFF container, four-hex error
-references colliding at scale — all real, none load-bearing before launch.
+null`, the three coexisting "is this a person" predicates, magic-byte checks that
+accept any RIFF container, four-hex error references colliding at scale — all
+real, none load-bearing before launch. The admin client now has the `server-only`
+build guard as well as `drive.ts`.

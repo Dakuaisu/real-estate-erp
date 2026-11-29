@@ -4,6 +4,10 @@ Day-to-day rent collections for a 700+ property portfolio. Next.js on Vercel,
 Supabase (managed Postgres) as the only backend, Google Drive for documents,
 WhatsApp click-to-chat for reminders.
 
+Rent is tracked by month, marked received without storing an amount. The rupee
+ledger and payment form cover electricity and charges. See the 16 and 22 August
+decisions in [ASSUMPTIONS.md](ASSUMPTIONS.md#owner-decisions-16-and-22-august-2026).
+
 Built to `real_estate_erp_build_spec.md` v1.0. That document is the source of
 truth; this README is setup instructions. **`ASSUMPTIONS.md` lists every place a
 default was applied or a judgment call made — read it before signing off.**
@@ -56,17 +60,18 @@ Everyone signs in with email and password. The password for all four is
 |---|---|---|
 | `owner@demo.local` | Priya, owner/admin | Everything, plus Staff |
 | `accounts@demo.local` | Sanjay, accountant | Whole portfolio, read-only |
-| `nikhil@demo.local` | Nikhil, manager | Andheri Residency only |
-| `farah@demo.local` | Farah, manager | BKC and Bhiwandi only |
+| `nikhil@demo.local` | Nikhil, manager | Andheri Residency, Powai, Chembur, Borivali, Malad |
+| `farah@demo.local` | Farah, manager | BKC, Bhiwandi, Lower Parel, Ghatkopar, Taloja |
 
-Sign in as each of them in turn — watching the same portfolio shrink to one
-property for Nikhil is the quickest way to see RLS doing its job.
+Sign in as each of them in turn — each manager sees leases and balances for
+five assigned properties. The tenant contact directory itself remains shared.
 
-The demo portfolio has four tenants to chase and roughly ₹4.5 lakh outstanding,
-arranged to put every state on one screen: badly overdue with no date on file,
-part paid and still overdue, an expected date falling today, an expected date
-already missed, a tenant fully paid up (correctly absent from the list), and one
-carrying a credit from an overpayment.
+The demo has 15 properties, 78 tenants and 77 active leases. The owner sees
+about 28 follow-up rows at reset, with rent-only, bills-only and mixed arrears.
+Konkan Logistics owes two rent months and no electricity or charges; Rakesh
+Patel has ticked every month and is absent from follow-up. The demo also includes
+part-paid bills, expected dates due today or missed, and credit against future
+electricity and charges. Dates roll with the reset.
 
 Two things differ from the hosted setup, both harmless:
 
@@ -168,15 +173,18 @@ Files in `supabase/migrations/` run in filename order:
 | `20260805000200_generation_guard_service_role.sql` | The service key may run generation by hand — the "Raise it now" fix |
 | `20260808000100_hot_paths.sql` | The nightly job, the payment lock, and the lease page, made cheaper |
 | `20260808000200_polish.sql` | The nightly job survives a repeated date; duplicate payments refused |
+| `20260808000300`–`20260808000900` | Audit rounds: retention support, billing boundaries, column-scope hardening and IST date fixes |
+| `20260810000100_tenant_directory_portfolio_wide.sql` | Shared tenant contacts; agreements, balances and documents remain scoped |
+| `20260816000100_property_electricity_rate.sql` | Building default for electricity; only active leases on the prior rate follow a change |
+| `20260822000100`–`20260822000500` | Rent reminders with receipt ticks; generation and follow-up transition |
+| `20260822000600`–`20260822000760` | Read models, billing anchors and recurring charges move to reminders |
+| `20260822000800_retire_rent_amounts.sql` | Retires priced rent dues and `leases.rent_amount`; see the data warning below |
+| `20260822000900_follow_up_due_split.sql` | Separates current and earlier electricity and charges on follow-up |
+| `20260905000100`–`20260905000200` | Predecessor floor through renewal chains; reminder writes scoped for the service role |
+| `20261129000100`–`20261129000500` | Renewal generation, tick attribution, generation health, set-based reminder reads and statement/directory reporting |
 
-> This table is generated from `supabase/migrations/`, and it had drifted badly
-> once: it stopped at `20260803000300` while fourteen later files existed, so
-> anybody following section 2.2 literally would have deployed a database missing
-> every fix from 3 August onwards. **`supabase db push` is the path that cannot
-> go stale — prefer it, and treat the table as a reading aid rather than a
-> checklist.** If you do apply files by hand, apply everything in
-> `supabase/migrations/`, in filename order, and check the count against the
-> directory rather than against this page.
+The directory is the source of migration order; ranges above summarize related
+files rather than list every filename.
 
 With the CLI:
 
@@ -185,10 +193,35 @@ supabase link --project-ref <your-project-ref>
 supabase db push
 ```
 
-Or paste each file into **SQL Editor** in the dashboard, in the order above.
+**Use one mechanism and stay on it.** Pasting into the SQL Editor does not write
+`supabase_migrations.schema_migrations`, so a later `db push` re-applies
+everything from the beginning — and four migrations cannot survive that.
+`20260808000500`, `000600`, `000700` and `000800` each read the deployed function
+with `pg_get_functiondef()`, replace one line, and deliberately
+`raise exception ... refusing to leave it unfixed` when the line they are looking
+for is absent. After a successful run it *is* absent, so a second application
+aborts with a message that reads like a code defect rather than a double-apply.
+
+If you do paste by hand, paste **one file per run**.
+`20260731000050_due_kind_charge.sql` exists alone precisely because Postgres
+forbids using a new enum value in the transaction that added it, and the SQL
+Editor runs a tab as a single transaction — combining it with
+`20260731000400_charges.sql` fails with `unsafe use of new value of enum type
+due_kind`.
 
 The timezone change takes effect on new connections. Restart the project
-(**Settings → General → Restart project**) after the first run.
+(**Settings → General → Restart project**) after the first run — then verify it
+actually applied, because `20260730000050_settings.sql` swallows a privilege
+failure as a NOTICE and the deploy still reports success:
+
+```sql
+show timezone;      -- must be Asia/Kolkata
+select current_date; -- must be the Indian date
+```
+
+If it did not apply, nothing errors — the Home and Chase screens simply compute
+the follow-up list against yesterday between 00:00 and 05:30 IST, which is
+exactly when the nightly jobs run.
 
 ### 2.2b Changing the schema once there is real data in it
 
@@ -201,8 +234,7 @@ want in production.
 The production path is `supabase db push`. It reads
 `supabase_migrations.schema_migrations` in the target database, works out which
 files that database has not seen, and applies only those. Migrations already
-applied are skipped. Your data is not touched, because a migration is a
-description of a schema change, not a rebuild.
+applied are skipped. A migration can still modify or delete the data it names.
 
 So the workflow is: write a NEW migration file with the next timestamp, test it
 locally with `supabase db reset` (safe there — the local data is disposable), then
@@ -224,7 +256,7 @@ after:  leases=2 dues=39 payments=19 deposits=1 outstanding=44400.00 held=64000.
 Every count and every rupee figure identical, and the new constraint live on the
 existing rows.
 
-**One migration can refuse, and it is the one that should.**
+**One active agreement per unit.**
 `20260803000100_one_active_lease_per_unit.sql` will not create its constraint on a
 database that already breaks it, because choosing which of two live agreements is
 the real one is not a decision the database should make for you. Run this first:
@@ -256,10 +288,45 @@ nothing half-applied — provided each file runs in a transaction, which `db pus
 does and which is worth wrapping by hand (`begin; … commit;`) if you are pasting
 into the SQL editor instead.
 
+**Historical rent amounts and payments.** `20260822000800` deletes priced rent
+dues and drops the agreed rent column without keeping a rent archive. The local
+pre-application guard refuses if a receipt covered any priced rent; deleting
+such dues would put that money back in the bill payment pool. Whether that
+migration has already run on the hosted project and what to do with historical
+receipts are owner decisions. If already applied, any correction must be a
+later migration based on an approved reconciliation, not an edit or re-run.
+
 ### 2.3 Enable pg_cron
 
 **Database → Extensions → pg_cron → Enable**, then re-run
 `20260730000500_cron.sql`. It installs two jobs:
+
+> **This is the step most likely to be silently skipped, and skipping it means no
+> rent is ever raised for anybody.**
+>
+> On a new project that migration runs *before* anyone has opened the Extensions
+> page. It does not fail: it prints a notice, schedules nothing, and is recorded
+> as **successfully applied**. So `supabase db push` will not re-run it — the CLI
+> already has that version in `supabase_migrations.schema_migrations`. Force it:
+>
+> ```bash
+> supabase migration repair --status reverted 20260730000500
+> supabase db push
+> ```
+>
+> Or paste that one file into the SQL Editor, which is safe here — the whole file
+> is one idempotent `DO` block that unschedules before it schedules.
+>
+> Then confirm, and do not take silence for success:
+>
+> ```sql
+> select jobname, schedule, active from cron.job;
+> ```
+>
+> Two rows, both `active`. Schedule them as the role that owns the functions
+> (`postgres` — what `db push` and the SQL Editor both use). Scheduled as anything
+> else, `rent-dues-daily` fails every night with `permission denied for function
+> generate_rent_dues` and nothing surfaces anywhere in the app.
 
 | Job | UTC | IST | Purpose |
 |---|---|---|---|
@@ -567,7 +634,7 @@ npm run dev             # http://localhost:3000
 npm run build           # production build
 npm run lint
 npm run test:sql        # FIFO + RLS suites (Docker; works in PowerShell)
-npm run test:sql:bash   # same suites on Linux/macOS without Docker
+npm run test:sql:bash   # standalone PostgreSQL; set PGBIN if not on Debian PostgreSQL 16
 npm run seed:local      # demo staff accounts (localhost only)
 npm run backfill:drive  # create missing Drive folders, paced
 supabase start          # local Postgres + Auth + Studio
@@ -595,8 +662,8 @@ npm run test:sql
 
 Works in PowerShell, cmd, bash and zsh — the only requirement is Docker and a
 running `supabase start`. It creates a throwaway `erp_sql_tests` database inside
-the Supabase Postgres container, applies the migrations into it, runs all six
-suites (655 assertions), and drops it again. Your development data is never touched, and
+the Supabase Postgres container, applies the migrations into it, runs all eight
+suites, and drops it again. Your development data is never touched, and
 the assertions get a known-empty database to count against. It also runs against
 the real cluster's `anon` / `authenticated` / `service_role` roles, which is what
 makes the RLS suite meaningful.
@@ -605,12 +672,15 @@ Two other ways to run the same files:
 
 ```bash
 npm run test:sql -- --url <postgres-url>   # a prepared database, e.g. in CI
-npm run test:sql:bash                      # Linux/macOS, builds its own cluster, no Docker
+PGBIN="$(pg_config --bindir)" npm run test:sql:bash  # builds its own cluster, no Docker
 ```
 
-`--url` expects the migrations already applied and no application data in that
-database, since the RLS suite asserts exact row counts. Either way it exits
-non-zero on the first failing assertion.
+The Bash runner defaults to `/usr/lib/postgresql/16/bin` (Debian-style). On
+macOS or a different installation set `PGBIN` to the installed server binaries,
+including `initdb`. `--url` expects an empty, disposable database with the
+migrations already applied and the Supabase roles available; the RLS suite
+asserts exact row counts. The CI job applies the local shim on plain Postgres
+before migrating. Either runner exits non-zero on the first failed assertion.
 
 `supabase/tests/01_fifo_allocation_test.sql` covers the cases the spec asks for —
 a single unpaid period, a partially paid period, one payment spanning several
@@ -643,11 +713,10 @@ because the SELECT policy could not be satisfied by a row that did not exist yet
 without it the assertions would pass against the broken policy and prove nothing.
 
 `supabase/tests/04_electricity_test.sql` covers meter readings and the charge they
-raise: that the amount is derived and cannot be overridden, that rent settles
-before electricity inside a month, that correcting or deleting a reading moves the
-tenant's balance with it, and that a tenant who owes only electricity still
-appears on the follow-up list. It re-runs the two-implementation cross-check over
-leases carrying both kinds of due.
+raise: that the amount is derived, correcting or deleting a reading moves the
+balance, and a tenant who owes only electricity appears on follow-up. Some FIFO
+fixtures still exercise the legacy ledger shape for compatibility; newly raised
+rent reminders do not take part in FIFO.
 
 `supabase/tests/05_lifecycle_test.sql` covers the lease lifecycle: rent generation
 bounded by the term, recurring and one-off charges, the deposit ledger, renewal
@@ -665,14 +734,12 @@ to stand in for what Supabase already provides.
 npm run bench
 ```
 
-Builds a throwaway database with 700 properties, 1,000 leases, 34,000 rent
-periods and 22,000 payments, times every screen's query as both an owner and a
-property manager, and drops it again. The tests prove the app is *correct* on a
-handful of rows; this proves it is still *usable* on a real portfolio, which is a
-different question and was once answered badly — the home screen took nineteen
-seconds before the RLS rewrite in `20260801000100`. Expected numbers are written
-at the top of `supabase/bench/scale.sql`; if any of them creeps into hundreds of
-milliseconds, a policy or a query has gone back to being evaluated per row.
+Builds and drops a throwaway database in the local Supabase Postgres container
+named by `supabase/config.toml`. For a disposable plain Postgres 17 container,
+use `npm run bench -- --container <name>`. The fixture has 700 properties,
+1,000 leases and 24,000 reminders (2,664 unticked), plus electricity, charges
+and payments. It times owner and manager reads with RLS on; reference timings
+and expected scope are at the top of `supabase/bench/scale.sql`.
 
 ---
 
@@ -681,10 +748,43 @@ milliseconds, a policy or a query has gone back to being evaluated per row.
 1. Push the repository to GitHub.
 2. **Add New → Project** in Vercel and import it. The framework is detected
    automatically; no build settings need changing.
-3. Add all six environment variables from Section 3.
+3. Add **every variable in the Section 3 table** — there are ten, and
+   `.env.example` lists the same ten. Set them for **Production, Preview and
+   Development**.
+
+   This step said "all six environment variables" until 13 August. Section 3 has
+   never listed six. Stopping at six leaves out both Drive root folder ids, and
+   the symptom is not a failed build — it is a deploy that looks completely
+   healthy until the first person tries to file a document, because creating a
+   property or tenant only *warns* when Drive is unreachable (ASSUMPTIONS 4.1).
+   Treat Section 3 or `.env.example` as the checklist, never this step.
+
+   Two of the ten are deliberately left unset on a fresh OAuth-only install:
+   `GOOGLE_SERVICE_ACCOUNT_KEY` (the rollback path — see 4.5) and
+   `GOOGLE_DRIVE_AUTH_MODE`, which may be left blank to let the app infer OAuth
+   or set explicitly to `oauth`. Never set it to `service_account` without the
+   key: an explicit mode wins over inference and every Drive call then throws.
+   `DATABASE_URL` and `GOOGLE_DRIVE_API_ROOT` are read only by the test runner
+   and the diagnostic scripts and must **not** be set in Vercel.
 4. Deploy.
 5. In Supabase, add the deployment URL under
    **Authentication → URL Configuration → Site URL** and **Redirect URLs**.
+6. Turn on **Vercel → Settings → Git → "Wait for CI to pass before deploying"**.
+   Without it, GitHub Actions and Vercel build in parallel off the same push, so
+   a red run tells you the truth but does not withhold the deployment.
+
+**`NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` are read
+at BUILD time, not per request.** Next inlines them into the browser bundle, the
+server bundle and the middleware, and `next.config.ts` bakes the Supabase origin
+into the Content-Security-Policy in the routes manifest. Changing either value in
+Vercel therefore does nothing until the next deploy — **repointing the app at a
+different Supabase project always means a redeploy, not just an environment
+edit.** Everything else in the table is a genuine runtime lookup.
+
+The same fact has a sharp edge on Preview: if those two are set for Production
+only, a Preview build still *succeeds*. It inlines `undefined` as the URL and key,
+and falls back to a permissive `connect-src` (with a build-log warning nobody
+reads) — so every page fails at runtime with the CSP masking the real cause.
 
 Uploads go through a serverless Route Handler, whose request body is capped just
 above 4.5 MB. The app refuses files over 4 MB with a clear message rather than
@@ -768,10 +868,34 @@ disable the email *provider* to stop self-registration.
       the email provider (see section 5). Then confirm every staff member has
       their email and starting password.
 - [ ] Read `ASSUMPTIONS.md` and confirm or change each applied default.
-- [ ] Load the portfolio, then backfill Drive folders.
-- [ ] Enter existing arrears via **Add an earlier rent period** on each lease
-      (owner tools) so opening balances are right — see `ASSUMPTIONS.md` item 6.
-- [ ] Re-run `./scripts/run-sql-tests.sh` against staging.
+- [ ] Confirm `select jobname, schedule, active from cron.job;` returns two
+      active jobs (section 2.3), and that `show timezone;` returns
+      `Asia/Kolkata` after the project restart (section 2.2).
+- [ ] Verify Drive end to end with `npm run drive:check`, and read the identity
+      it names — it must be the account that should own the vault.
+- [ ] Load the portfolio, **then backfill Drive folders**. This step is easy to
+      miss because the command lives in section 4.5, whose title is about
+      migrating off the service account — but it is required on a fresh install
+      too. Every property and tenant created before Drive was configured has no
+      folder until it runs, and nothing warns you:
+
+      ```bash
+      node --env-file=.env.local scripts/backfill-drive-folders.mjs --dry-run
+      npm run backfill:drive
+      ```
+
+      It needs `SUPABASE_SECRET_KEY` in that env file, reads all pages of missing
+      folders, and runs writes three at a time. Already linked records are
+      skipped on re-run. Check the final counts and any failed records.
+- [ ] Test an upload against a **newly created** property *and* a **newly
+      created** tenant. The root-folder ids are only read on the first upload for
+      a given record, so testing against an existing one passes even when those
+      two variables are missing or wrong.
+- [ ] Enter missing historical rent months via **Add an earlier rent period**
+       (owner tools). This adds reminders, not amounts to the electricity and
+       charges balance. See `ASSUMPTIONS.md` §3.4.
+- [ ] Run `npm run test:sql -- --url <disposable-staging-db-url>` on a prepared
+       staging database with no app data, or use local Docker (`npm run test:sql`).
 - [ ] Sit with an actual property manager and watch them use it on their own
       phone (spec Section 12, step 11). Treat any hesitation as a signal to cut a
       field, not to add an explanation.
