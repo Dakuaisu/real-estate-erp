@@ -35,6 +35,7 @@ import { formatMoney } from '@/lib/format';
 import { friendlyDbError } from '@/lib/errors';
 import { driveWarningMessage } from '@/lib/drive-warning';
 import { LIST_LIMIT, STALE, keys } from '@/lib/query';
+import { rentDueLabel } from '@/lib/rent';
 import { maybeOne, rpc } from '@/lib/rpc';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -94,7 +95,7 @@ export default function PropertyDetailPage() {
     queryFn: () =>
       maybeOne<Property>((c) => c
           .from('properties')
-          .select('id, name, type, address, type_specific_fields, drive_folder_id, created_at')
+          .select('id, name, type, address, type_specific_fields, electricity_rate, drive_folder_id, created_at')
           .eq('id', propertyId)
           .maybeSingle()),
   });
@@ -317,10 +318,7 @@ export default function PropertyDetailPage() {
                           <p className="font-semibold text-ink">{unit.unit_label}</p>
                           {unit.tenant_name ? (
                             <p className="truncate text-sm text-ink-muted">
-                              {unit.tenant_name} ·{' '}
-                              <span className="numeric">
-                                {formatMoney(unit.rent_amount ?? 0)}
-                              </span>
+                              {unit.tenant_name}
                             </p>
                           ) : (
                             <p className="text-sm text-ink-subtle">No lease on this unit</p>
@@ -336,11 +334,7 @@ export default function PropertyDetailPage() {
                             is the wrong way round: the phone is where somebody
                             standing outside the shop needs the number.
                           */}
-                          {Number(unit.total_outstanding) > 0 ? (
-                            <p className="numeric mt-1 text-sm font-semibold text-critical">
-                              {formatMoney(unit.total_outstanding)} owed
-                            </p>
-                          ) : null}
+                          <UnitAmountDue unit={unit} />
 
                           {unit.lease_id ? (
                             <Link
@@ -424,7 +418,7 @@ export default function PropertyDetailPage() {
                       <Th>Unit</Th>
                       <Th>Status</Th>
                       <Th>Tenant</Th>
-                      <Th align="right">Owed</Th>
+                        <Th align="right">Rent and bills due</Th>
                       <Th align="right">
                         <span className="sr-only">Actions</span>
                       </Th>
@@ -452,25 +446,13 @@ export default function PropertyDetailPage() {
                               >
                                 {unit.tenant_name}
                               </Link>
-                              <span className="numeric mt-0.5 block text-sm text-ink-muted">
-                                {formatMoney(unit.rent_amount ?? 0)}
-                              </span>
                             </>
                           ) : (
                             <span className="text-ink-subtle">—</span>
                           )}
                         </Td>
-                        <Td
-                          align="right"
-                          className={`numeric ${
-                            Number(unit.total_outstanding) > 0
-                              ? 'font-semibold text-critical'
-                              : 'text-ink-subtle'
-                          }`}
-                        >
-                          {Number(unit.total_outstanding) > 0
-                            ? formatMoney(unit.total_outstanding)
-                            : '—'}
+                        <Td align="right">
+                          <UnitAmountDue unit={unit} empty="—" />
                         </Td>
                         <Td align="right">
                           {/*
@@ -548,6 +530,18 @@ export default function PropertyDetailPage() {
         </aside>
       </div>
     </>
+  );
+}
+
+function UnitAmountDue({ unit, empty = null }: { unit: UnitDirectoryRow; empty?: string | null }) {
+  const rentDue = rentDueLabel(unit.unpaid_rent_count);
+  const owesBills = Number(unit.total_outstanding) > 0;
+  if (!rentDue && !owesBills) return empty ? <span className="text-ink-subtle">{empty}</span> : null;
+  return (
+    <div className="mt-1 text-sm font-semibold text-critical">
+      {rentDue ? <p>{rentDue}</p> : null}
+      {owesBills ? <p className="numeric">{formatMoney(unit.total_outstanding)} for bills</p> : null}
+    </div>
   );
 }
 

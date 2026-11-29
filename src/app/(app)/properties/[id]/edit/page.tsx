@@ -65,7 +65,7 @@ export default function EditPropertyPage() {
     queryFn: async (): Promise<Property> => {
       const { data, error: readError } = await createClient()
         .from('properties')
-        .select('id, name, type, address, type_specific_fields, drive_folder_id, created_at')
+        .select('id, name, type, address, type_specific_fields, electricity_rate, drive_folder_id, created_at')
         .eq('id', propertyId)
         .maybeSingle();
 
@@ -123,9 +123,19 @@ export default function EditPropertyPage() {
   const extras = property.type_specific_fields ?? {};
   /** What is SAVED, not what is picked — `type` is already the user's choice. */
   const wasCommercial = property.type === 'commercial';
+  /* Hoisted for the same reason as the two above: submit() is a closure and the
+     narrowing from the `!property` guard does not reach inside it. */
+  const savedRate = property.electricity_rate ?? null;
+  const propertyName = property.name;
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+
+    /*
+     * Read the form before anything can await or unmount it, because the
+     * electricity check below needs a typed value and not just the saved one.
+     */
+    const form = new FormData(event.currentTarget);
 
     /*
      * Moving a property off Commercial deletes its commercial terms, silently.
@@ -161,10 +171,42 @@ export default function EditPropertyPage() {
       }
     }
 
+    /*
+     * The electricity rate is the one field on this form that reaches past the
+     * property row: changing it cascades to every active lease in the building
+     * that was on the old figure (20260816000100_property_electricity_rate.sql).
+     * Forty tenancies re-priced by a save is not something to do without saying
+     * so, and clearing the box is worse than changing it — that removes the rate
+     * from those leases entirely and switches the building's electricity billing
+     * off.
+     *
+     * Asked here, and only when the number actually moves, for the same reason
+     * the commercial warning above is: a dialog on every save is a dialog nobody
+     * reads.
+     */
+    const rateTyped = String(form.get('electricity_rate') ?? '').trim();
+    const nextRate = rateTyped === '' ? null : parseMoney(rateTyped);
+
+    if (rateTyped !== '' && nextRate == null) {
+      setError('That electricity rate does not look like a number. Enter it like 11 or 9.74.');
+      return;
+    }
+
+    const currentRate = savedRate;
+    if (nextRate !== currentRate) {
+      const confirmed = window.confirm(
+        nextRate == null
+          ? `Clearing the default rate for ${propertyName} also clears the rate on active leases still on ${formatMoney(currentRate)} a unit. Leases with their own rates and past bills are unchanged. Save anyway?`
+          : currentRate == null
+            ? `Set the default electricity rate for new leases in ${propertyName} to ${formatMoney(nextRate)} a unit? Existing leases keep their rates, including leases without sub-metering. To start billing an existing lease, set its rate in Edit lease.`
+            : `Changing the default rate to ${formatMoney(nextRate)} a unit updates every active lease in ${propertyName} on the old rate of ${formatMoney(currentRate)} a unit. Other leases and past bills are unchanged. Save anyway?`,
+      );
+      if (!confirmed) return;
+    }
+
     setError(null);
     setBusy(true);
 
-    const form = new FormData(event.currentTarget);
     const typeSpecific: Record<string, unknown> = {};
     if (type === 'commercial') {
       const cam = String(form.get('cam_charges') ?? '').trim();
@@ -189,6 +231,7 @@ export default function EditPropertyPage() {
         type,
         address: String(form.get('address') ?? '').trim() || null,
         type_specific_fields: typeSpecific,
+        electricity_rate: nextRate,
       })
       .eq('id', propertyId);
 
@@ -265,6 +308,19 @@ export default function EditPropertyPage() {
 
             <Field label="Address" className="md:col-span-2">
               <Textarea name="address" rows={2} defaultValue={property.address ?? ''} />
+            </Field>
+
+            <Field
+              label="Price per electricity unit"
+              className="md:col-span-2"
+              hint="The rate every lease in this building is billed at. Changing it updates the agreements that are on the current rate, and becomes the default for new ones. Leave blank if this building is not sub-metered."
+            >
+              <TextInput
+                name="electricity_rate"
+                inputMode="decimal"
+                placeholder="e.g. 11"
+                defaultValue={property.electricity_rate != null ? String(property.electricity_rate) : ''}
+              />
             </Field>
           </Fieldset>
 
