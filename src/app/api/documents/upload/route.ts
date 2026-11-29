@@ -130,6 +130,36 @@ export async function POST(request: Request) {
   if (entityError) return bad(400, friendlyDbError(entityError.message));
   if (!entity) return bad(403, 'You do not have access to that record.');
 
+  /*
+   * For a TENANT the read above stopped being an access check on 10 August.
+   * tenants_select is portfolio-wide now (20260810000100) so that every manager
+   * can find any tenant and attach them to a unit — but the document policies
+   * deliberately stayed on my_tenant_ids(), so seeing a tenant no longer means
+   * being allowed to file anything against them.
+   *
+   * Without this the route would fall straight into ensureEntityFolder() for a
+   * tenant it cannot write to, CREATE a folder in the shared vault, upload the
+   * file, and only then be refused by documents_insert — leaving the folder
+   * behind, because the write-back below is skipped by the early return. That is
+   * the same failure the role check above was added to stop, arriving by a
+   * different door.
+   *
+   * is_my_tenant() delegates to my_tenant_ids(), so it cannot drift from the
+   * policy that will actually judge the insert.
+   */
+  if (entityType === 'tenant') {
+    const { data: mine, error: scopeError } = await supabase.rpc('is_my_tenant', {
+      p_tenant_id: entity.id,
+    });
+    if (scopeError) return bad(400, friendlyDbError(scopeError.message));
+    if (!mine) {
+      return bad(
+        403,
+        'You can see this tenant, but you cannot file documents against them until they hold an agreement on one of your properties.',
+      );
+    }
+  }
+
   let folderId = entity.drive_folder_id as string | null;
   let folderWasCreated = false;
 

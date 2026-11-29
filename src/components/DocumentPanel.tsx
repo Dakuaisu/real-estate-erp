@@ -42,11 +42,21 @@ export function DocumentPanel({
   entityId,
   driveFolderId,
   canUpload,
+  outOfScope = false,
 }: {
   entityType: DocumentEntityType;
   entityId: string;
   driveFolderId: string | null;
   canUpload: boolean;
+  /**
+   * The caller can see this record but is outside the scope the document
+   * policies use — a tenant leasing only on another manager's property, since
+   * 20260810000100. documents_select is still my_tenant_ids(), so the query
+   * succeeds and returns nothing, which is a FILTERED read, not an empty one.
+   * Without this the panel would answer "No documents yet" for a tenant whose
+   * ID proof is on file with somebody else.
+   */
+  outOfScope?: boolean;
 }) {
 
   const [folderId, setFolderId] = useState(driveFolderId);
@@ -166,10 +176,17 @@ export function DocumentPanel({
         </div>
       ) : documents.length === 0 ? (
         <div className="p-4">
-          <EmptyState title="No documents yet">
-            Agreements, ID proofs and cheque images uploaded here are stored in Google Drive and
-            listed for the whole team.
-          </EmptyState>
+          {outOfScope ? (
+            <EmptyState title="Not yours to see">
+              Any documents this tenant has are held by the manager of the properties they lease.
+              They become visible here if they take a unit on one of yours.
+            </EmptyState>
+          ) : (
+            <EmptyState title="No documents yet">
+              Agreements, ID proofs and cheque images uploaded here are stored in Google Drive and
+              listed for the whole team.
+            </EmptyState>
+          )}
         </div>
       ) : (
         <ul className="divide-y divide-line">
