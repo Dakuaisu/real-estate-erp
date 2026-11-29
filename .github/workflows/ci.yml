@@ -1,0 +1,158 @@
+# =============================================================================
+# CI — the gate that was missing.
+#
+# Until this file existed nothing ran on push: no typecheck, no lint, no tests,
+# no build. That last one mattered most, because `next build` fails on the
+# developer's machine with `spawn EPERM` (OneDrive-redirected Documents), so the
+# production build had only ever been exercised by Vercel itself — after the
+# code was already merged.
+#
+# IMPORTANT: this workflow does not, on its own, stop Vercel deploying. GitHub
+# Actions and Vercel's build start in parallel off the same push. To make this a
+# real gate, turn on
+#   Vercel → Project Settings → Git → "Wait for CI to pass before deploying"
+# Without that, a red run here tells you the truth but does not withhold the
+# deployment.
+# =============================================================================
+
+name: CI
+
+on:
+  push:
+    # BOTH names on purpose. This said `[main]` while the repository's only
+    # branch was `master`, so from the moment this file was committed until
+    # 13 August every push ran nothing at all: no typecheck, no lint, no unit
+    # tests, no build, and — the one that matters most — no proof that the
+    # migrations apply in order to an empty database. The sql job below is the
+    # only rehearsal there is for a first `supabase db push` against a new
+    # project, and it was firing on pull requests only.
+    #
+    # Listing both means renaming the default branch cannot silently switch CI
+    # off again.
+    branches: [master, main]
+  pull_request:
+
+# A second push to the same branch makes the first run irrelevant. Cancelling it
+# keeps the queue short without losing anything — except on the default branch,
+# where each commit is a deploy candidate and its result is worth having on the
+# record.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: >-
+    ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    name: Typecheck, lint, unit tests, build
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Match Vercel's default runtime. The repo pins nothing — no `engines`
+          # field, no .nvmrc — so this is the only place the version is stated.
+          # If you change it, change it in Vercel too, or CI stops testing what
+          # production runs.
+          node-version: '22'
+          cache: 'npm'
+
+      # ci, not install: it installs exactly package-lock.json and fails if the
+      # lockfile and package.json disagree, which is itself worth catching.
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      # vitest.config.mts pins TZ='Asia/Kolkata' itself, so these pass on a UTC
+      # runner for the right reason rather than by luck. Do not set TZ here — the
+      # config setting it is the thing being relied on, and overriding it from
+      # outside would hide a regression in exactly the date handling the suite
+      # exists to protect.
+      - name: Unit tests
+        run: npm test
+
+      # The build reads these at module scope through non-null assertions, and
+      # @supabase/ssr throws on an undefined URL during static generation. They
+      # only have to be well-formed, not real: nothing in a build talks to the
+      # database. Do NOT put live keys here — a workflow file is world-readable
+      # in any fork, and the secret key bypasses RLS entirely.
+      - name: Build
+        run: npm run build
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://placeholder.supabase.co
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_placeholder
+
+  sql:
+    name: SQL suites (RLS and business logic)
+    runs-on: ubuntu-latest
+
+    # Worth its own job. RLS is the only authorization layer in this system —
+    # there is no application-level permission check to fall back on — so these
+    # suites are the only thing standing between a wrong policy and a data leak.
+    # They are also slow and infrastructural, and keeping them separate means a
+    # plain typo still gets a fast red X from the job above.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install
+        run: npm ci
+
+      - name: Install psql
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      # The runner builds its own throwaway database ONLY when it is driving
+      # Docker. Given --url it assumes a prepared database and applies nothing
+      # but the test helpers, so the shim and the migrations are this job's
+      # responsibility.
+      #
+      # 00_local_shim.sql supplies what Supabase would: the auth schema,
+      # auth.uid(), and the anon / authenticated / service_role roles. Without it
+      # the policies can only ever be exercised as the owner, and the RLS suite
+      # would pass while proving nothing.
+      - name: Apply the local shim
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f supabase/tests/00_local_shim.sql
+
+      # Filename order, which is the order the migrations are written to be
+      # applied in. ON_ERROR_STOP makes a failure here fail the job rather than
+      # leaving a half-built schema for the suites to report confusing errors
+      # against — so this step doubles as a migration-ordering test.
+      - name: Apply migrations
+        run: |
+          set -euo pipefail
+          for file in supabase/migrations/*.sql; do
+            echo "    ${file}"
+            psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -q -f "$file"
+          done
+
+      - name: Run the SQL suites
+        run: npm run test:sql -- --url "$DATABASE_URL"
