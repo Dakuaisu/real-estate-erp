@@ -19,6 +19,7 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { google } from 'googleapis';
+import { listMissingFolders } from './lib/drive-folder-pages.mjs';
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 
@@ -158,18 +159,15 @@ async function backfill(kind) {
       : 'GOOGLE_DRIVE_TENANTS_ROOT_FOLDER_ID',
   );
 
-  const { data, error } = await supabase
-    .from(table)
-    .select('id, name')
-    .is('drive_folder_id', null)
-    .order('created_at');
-
-  if (error) {
-    console.error(`Could not read ${table}: ${error.message}`);
-    process.exit(1);
+  let rows;
+  try {
+    rows = await listMissingFolders(supabase, table);
+  } catch (error) {
+    console.error(`Could not list all ${table} without Drive folders: ${error.message}`);
+    process.exitCode = 1;
+    return;
   }
 
-  const rows = data ?? [];
   console.log(`\n${table}: ${rows.length} record(s) without a Drive folder`);
   if (rows.length === 0) return;
 

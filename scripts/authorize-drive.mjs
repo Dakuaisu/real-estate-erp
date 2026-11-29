@@ -41,6 +41,7 @@ import { createServer } from 'node:http';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, exit } from 'node:process';
 import { spawn } from 'node:child_process';
+import { driveTokenExchange, makeDriveAuthorization, readLoopbackCallback } from './lib/drive-oauth.mjs';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -79,28 +80,41 @@ if (!clientId || !clientSecret) bail('Both the client ID and the client secret a
 // A throwaway server on a random port catches the redirect. Google allows any
 // loopback port for a Desktop-app client, so nothing has to be registered.
 const server = createServer();
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+await new Promise((resolve, reject) => {
+  server.once('error', reject);
+  server.listen(0, '127.0.0.1', () => {
+    server.off('error', reject);
+    resolve();
+  });
+});
 const redirectUri = `http://127.0.0.1:${server.address().port}`;
 
-const state = Math.random().toString(36).slice(2);
-const authUrl =
-  `${AUTH_URL}?` +
-  new URLSearchParams({
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    response_type: 'code',
-    scope: SCOPE,
-    state,
-    // Both of these are required, and each fails differently when missing.
-    //
-    //   access_type=offline  no refresh token is issued at all
-    //   prompt=consent       a refresh token is issued only on the very FIRST
-    //                        consent for this client; every later authorization
-    //                        returns an access token and nothing else, which is
-    //                        the single most common way an hour disappears here
-    access_type: 'offline',
-    prompt: 'consent',
-  }).toString();
+const { state, verifier, params } = makeDriveAuthorization({ clientId, redirectUri, scope: SCOPE });
+const authUrl = `${AUTH_URL}?${params}`;
+
+// Install the listener before launching the browser. Unrelated requests never
+// settle the wait; even an error response must carry this authorization's state.
+const pendingCode = new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error('Timed out after five minutes.')), 5 * 60_000);
+  server.on('request', (req, res) => {
+    const callback = readLoopbackCallback(req, redirectUri, state);
+    if (callback.kind === 'ignore' || callback.kind === 'bad_state') {
+      res.writeHead(callback.kind === 'ignore' ? 404 : 400, { 'cache-control': 'no-store' });
+      res.end();
+      return;
+    }
+
+    const failed = callback.kind === 'error';
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(
+      '<!doctype html><meta charset="utf-8"><title>Drive authorization</title>' +
+      `<h1>${failed ? 'Authorization failed' : 'Done'}</h1><p>Go back to the terminal.</p>`,
+    );
+    clearTimeout(timer);
+    if (failed) reject(new Error(`Google returned: ${callback.error}`));
+    else resolve(callback.code);
+  });
+});
 
 console.log('\nOpen this in a browser, signed in as the account that should own the vault:\n');
 console.log(`  ${authUrl}\n`);
@@ -134,43 +148,12 @@ try {
 
 console.log('Waiting for the browser to come back…');
 
-const code = await new Promise((resolve, reject) => {
-  const timer = setTimeout(() => reject(new Error('Timed out after five minutes.')), 5 * 60_000);
-
-  server.on('request', (req, res) => {
-    const url = new URL(req.url, redirectUri);
-    const err = url.searchParams.get('error');
-    const got = url.searchParams.get('code');
-    const gotState = url.searchParams.get('state');
-
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end(
-      `<!doctype html><meta charset="utf-8"><title>Drive authorization</title>` +
-        `<body style="font:16px/1.5 system-ui;padding:3rem;max-width:32rem">` +
-        `<h1 style="font-size:1.25rem">${err || !got ? 'Authorization failed' : 'Done'}</h1>` +
-        `<p>${err || !got ? 'Go back to the terminal — it will tell you what to do.' : 'You can close this tab and return to the terminal.'}</p>`,
-    );
-
-    clearTimeout(timer);
-    if (err) return reject(new Error(`Google returned: ${err}`));
-    if (!got) return reject(new Error('No authorization code came back.'));
-    if (gotState !== state) return reject(new Error('State mismatch — start again.'));
-    resolve(got);
-  });
-});
-
-server.close();
+const code = await pendingCode.finally(() => server.close());
 
 const response = await fetch(TOKEN_URL, {
   method: 'POST',
   headers: { 'content-type': 'application/x-www-form-urlencoded' },
-  body: new URLSearchParams({
-    code,
-    client_id: clientId,
-    client_secret: clientSecret,
-    redirect_uri: redirectUri,
-    grant_type: 'authorization_code',
-  }),
+  body: driveTokenExchange({ code, clientId, clientSecret, redirectUri, verifier }),
 });
 
 const tokens = await response.json();
