@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatDate } from './format';
 import {
   __resetWhatsAppTab,
+  buildReminderMessage,
+  buildStatementMessage,
   buildStatementWhatsAppLink,
   buildWhatsAppLink,
   fastWhatsAppUrl,
@@ -13,7 +16,9 @@ import {
   waWebUrl,
   writeWhatsAppRoute,
   type ReminderContext,
+  type StatementContext,
 } from './whatsapp';
+import { statementRentLine } from './rent';
 
 const ctx: ReminderContext = {
   tenantName: 'Anil Sharma',
@@ -350,12 +355,30 @@ describe('the routes that control tabs', () => {
     expect(assigned[0]).toContain('web.whatsapp.com/send');
   });
 
-  it('copy opens nothing at all and reports the copy', () => {
+  it('copy opens nothing at all and reports the copy', async () => {
     route = 'copy';
-    expect(openWhatsApp('+919990012345', 'hello')).toBe('copied');
+    await expect(openWhatsApp('+919990012345', 'hello')).resolves.toBe('copied');
     expect(opened).toHaveLength(0);
     expect(assigned).toHaveLength(0);
     expect(copiedText).toHaveLength(1);
+  });
+
+  it('does not report a copy when the legacy method fails and the clipboard is unavailable', async () => {
+    route = 'copy';
+    document.execCommand = () => false;
+    await expect(openWhatsApp('+919990012345', 'new reminder')).resolves.toBe('blocked');
+    expect(opened).toEqual([]);
+    expect(assigned).toEqual([]);
+  });
+
+  it('waits for the clipboard, including when it rejects', async () => {
+    route = 'copy';
+    document.execCommand = () => false;
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('clipboard denied')).mockResolvedValueOnce(undefined);
+    vi.stubGlobal('navigator', { userAgent: '', clipboard: { writeText } });
+    await expect(openWhatsApp('+919990012345', 'first')).resolves.toBe('blocked');
+    await expect(openWhatsApp('+919990012345', 'second')).resolves.toBe('copied');
+    expect(writeText.mock.calls).toEqual([['first'], ['second']]);
   });
 
   it('the desktop app opens no tab either', () => {
@@ -369,5 +392,197 @@ describe('the routes that control tabs', () => {
     route = 'web-new-tab';
     expect(openWhatsApp('+919990012345', 'hello')).toBe('opened');
     expect(opened).toHaveLength(1);
+  });
+});
+
+describe('a tenant statement names rent separately from electricity and charges', () => {
+  const august = { period_start: '2026-08-01', due_date: '2026-08-05', received: false };
+  const september = { period_start: '2026-09-01', due_date: '2026-09-05', received: false };
+  const asOf = '2026-09-06';
+  const base: StatementContext = {
+    tenantName: 'Demo Tenant', tenantPhone: '+919990012345', monthLabel: null,
+    agreements: [{ place: 'Shop 1', lines: [], rentLines: [august, september].map((m) => statementRentLine(m, asOf)) }],
+    totalCharged: 0, totalStillDue: 0, totalOutstanding: 0,
+  };
+
+  it('names the unpaid months on a rent-only account without declaring it settled', () => {
+    const message = buildStatementMessage(base);
+    expect(message).toContain('Rent for August 2026: not received');
+    expect(message).toContain('Rent for September 2026: not received');
+    expect(message).not.toMatch(/₹|nothing outstanding|no pending items/i);
+  });
+
+  it.each([false, true])('reports the selected rent month as received=%s', (received) => {
+    const message = buildStatementMessage({
+      ...base,
+      monthLabel: 'September 2026',
+      agreements: [{ place: 'Shop 1', lines: [], rentLines: [statementRentLine({ ...september, received }, asOf)] }],
+    });
+    expect(message).toContain(`Rent for September 2026: ${received ? 'received' : 'not received'}`);
+    expect(message).not.toMatch(/₹|August 2026/i);
+  });
+
+  it('labels the total for a mixed account as electricity and charges', () => {
+    const message = buildStatementMessage({ ...base, totalOutstanding: 7000 });
+    expect(message).toContain('Rent for September 2026: not received');
+    expect(message).toContain('Electricity and charges still due: ₹7,000.');
+  });
+});
+
+/*
+ * What the tenant is told they owe.
+ *
+ * Two debts described two ways on purpose: electricity and charges carry a
+ * figure because the office computed it, rent carries a month because the
+ * system deliberately no longer holds what rent is worth. The case that matters
+ * most is the third one — a tenant behind on rent with nothing else outstanding
+ * must still be told something, not sent a message quoting 0.00.
+ */
+describe('buildReminderMessage — what is said to be owed', () => {
+  const base: ReminderContext = {
+    tenantName: 'Anil Sharma',
+    tenantPhone: '+91 99900 12345',
+    propertyName: 'Market Complex',
+    unitLabel: 'Shop 1',
+    totalOutstanding: 0,
+  };
+
+  it('quotes a figure for utilities and names the month for rent', () => {
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 5000,
+      unpaidRentMonths: ['2026-08-01'],
+    });
+    expect(msg).toContain('plus rent for August 2026');
+    expect(msg).toContain('5,000');
+  });
+
+  it('lists several unpaid months in one clause', () => {
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 5000,
+      unpaidRentMonths: ['2026-08-01', '2026-09-01', '2026-10-01'],
+    });
+    expect(msg).toContain('August 2026, September 2026 and October 2026');
+  });
+
+  it('says rent is due when nothing else is outstanding', () => {
+    const msg = buildReminderMessage({ ...base, unpaidRentMonths: ['2026-08-01'] });
+    expect(msg).toContain('Rent for August 2026 is still due.');
+    // The whole point: never quote a rupee figure for rent, and never print 0.
+    expect(msg).not.toContain('0.00');
+    expect(msg).not.toMatch(/₹\s*0/);
+  });
+
+  it('quotes only the figure when no rent month is outstanding', () => {
+    const msg = buildReminderMessage({ ...base, totalOutstanding: 4000 });
+    expect(msg).toContain('The amount currently due for electricity and charges is');
+    expect(msg).not.toContain('rent for');
+  });
+
+  it('names the arrears alone, as part of the total', () => {
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 11912.02,
+      currentMonthDue: 2340,
+      arrearsDue: 9572.02,
+      unpaidRentMonths: ['2026-08-01', '2026-09-01'],
+    });
+    expect(msg).toContain('is ₹11,912.02, plus rent for August 2026 and September 2026.');
+    expect(msg).toContain('Of that, ₹9,572.02 is due from earlier months.');
+    // "Of that," keeps the arrears visibly part of the total. Without it the
+    // figure reads as a second, additional debt.
+    expect(msg).not.toContain('is for this month');
+  });
+
+  it('says nothing about earlier months when there are none', () => {
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 2340,
+      currentMonthDue: 2340,
+      arrearsDue: 0,
+    });
+    // While the sentence named both halves, "and ₹0 is from earlier months" was
+    // worth printing. Alone it is a sentence with no content, and the total
+    // above it has already said everything.
+    expect(msg).not.toContain('Of that');
+    expect(msg).not.toContain('₹0');
+    expect(msg).toContain('The amount currently due for electricity and charges is ₹2,340.');
+  });
+
+  it('says nothing about the split if the app is ahead of its migration', () => {
+    // Number(row.current_month_due) is NaN until 20260822000900 is applied, and
+    // formatMoney renders NaN as "₹0" — so without this guard every tenant would
+    // be told ₹0 this month and ₹0 earlier, under a correct total.
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 4000,
+      currentMonthDue: Number(undefined),
+      arrearsDue: Number(undefined),
+    });
+    expect(msg).not.toContain('Of that');
+    expect(msg).toContain('is ₹4,000.');
+  });
+
+  it('says nothing about the split when the caller has no split to give', () => {
+    // The tenant screen builds its reminder from get_tenant_page, which does not
+    // return the breakdown. Half a split is worse than none.
+    const msg = buildReminderMessage({ ...base, totalOutstanding: 4000 });
+    expect(msg).not.toContain('Of that');
+  });
+
+  it('never calls the figure electricity alone — it includes CAM and other charges', () => {
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 4000,
+      unpaidRentMonths: ['2026-09-01'],
+    });
+    // A tenant told they owe 4,000 "for electricity" when part of it is CAM has
+    // been sent a wrong bill in writing, and the app cannot see the split.
+    expect(msg).toContain('for electricity and charges');
+    expect(msg).not.toContain('electricity amount');
+  });
+
+  it('signs off as the team, on its own line, in both variants', () => {
+    const overdue = buildReminderMessage({ ...base, totalOutstanding: 4000 });
+    const expected = buildReminderMessage({
+      ...base,
+      totalOutstanding: 4000,
+      expectedPaymentDate: '2026-08-20',
+    });
+    expect(overdue.endsWith('Thank you\n( Maxtra team )')).toBe(true);
+    expect(expected.endsWith('Thank you\n( Maxtra team )')).toBe(true);
+  });
+
+  it('never dates the oldest unpaid line, even when it has the date', () => {
+    // Dropped at the client's request on 5 September 2026: the reminder was
+    // three sentences of arithmetic before it reached the question. The context
+    // field is still populated by every caller, so this asserts the message
+    // ignores it rather than that the value is absent.
+    const withDate = buildReminderMessage({
+      ...base,
+      totalOutstanding: 4000,
+      oldestUnpaidDueDate: '2026-09-05',
+    });
+    expect(withDate).not.toContain('oldest amount');
+    expect(withDate).not.toContain('has been due since');
+    expect(withDate).not.toContain(formatDate('2026-09-05'));
+    expect(withDate).not.toContain('—');
+  });
+
+  it('keeps the year, so a January chase for November is unambiguous', () => {
+    const msg = buildReminderMessage({ ...base, unpaidRentMonths: ['2025-11-01'] });
+    expect(msg).toContain('November 2025');
+  });
+
+  it('never prices rent, even when the tenant has given a date', () => {
+    const msg = buildReminderMessage({
+      ...base,
+      totalOutstanding: 1200,
+      unpaidRentMonths: ['2026-08-01'],
+      expectedPaymentDate: '2026-08-20',
+    });
+    expect(msg).toContain('plus rent for August 2026');
+    expect(msg).toContain('confirm the payment status');
   });
 });

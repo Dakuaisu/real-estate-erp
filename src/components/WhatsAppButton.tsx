@@ -5,8 +5,9 @@ import { Button, ExternalButtonLink } from '@/components/ui';
 import {
   buildReminderMessage,
   buildWhatsAppLink,
-  openWhatsApp,
+  handleWhatsAppLinkClick,
   type ReminderContext,
+  type WhatsAppOutcome,
 } from '@/lib/whatsapp';
 
 /**
@@ -27,46 +28,20 @@ import {
  */
 
 /**
- * Modified clicks are left entirely alone.
- *
- * Cmd/Ctrl-click, Shift-click and middle-click all mean "I want this somewhere
- * of my choosing" — hijacking them into the shared tab would be worse than the
- * interstitial this replaces. Only an ordinary left click is redirected.
- */
-function whatsAppClickHandler(
-  phone: string,
-  message: string,
-  onCopied?: () => void,
-) {
-  return (event: React.MouseEvent<HTMLAnchorElement>) => {
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
-      return;
-    }
-    // Acted on first, prevented second: on a blocked popup we do nothing at all
-    // and let the anchor's own href carry the click, rather than leaving this
-    // tab sitting there having apparently ignored the press.
-    const outcome = openWhatsApp(phone, message);
-    if (outcome === 'blocked') return;
-    event.preventDefault();
-    if (outcome === 'copied') onCopied?.();
-  };
-}
-
-/**
  * "Copied" for two seconds, then back.
  *
  * A copy is the one outcome with nothing to show for itself — no tab appears,
  * no page changes — so without this the button looks broken to anyone who has
  * chosen that route.
  */
-function useCopiedFlash(): [boolean, () => void] {
-  const [copied, setCopied] = useState(false);
+function useCopyFlash() {
+  const [result, setResult] = useState<WhatsAppOutcome | null>(null);
   useEffect(() => {
-    if (!copied) return;
-    const t = window.setTimeout(() => setCopied(false), 2000);
+    if (!result) return;
+    const t = window.setTimeout(() => setResult(null), 2000);
     return () => window.clearTimeout(t);
-  }, [copied]);
-  return [copied, () => setCopied(true)];
+  }, [result]);
+  return [result, setResult] as const;
 }
 
 /**
@@ -81,23 +56,18 @@ export function WhatsAppLink({
   full?: boolean;
   size?: 'md' | 'sm';
 }) {
-  const [copied, flash] = useCopiedFlash();
-  const onClick = whatsAppClickHandler(
-    context.tenantPhone,
-    buildReminderMessage(context),
-    flash,
-  );
+  const [copyResult, flash] = useCopyFlash();
 
   return (
     <ExternalButtonLink
       href={buildWhatsAppLink(context)}
-      onClick={onClick}
+      onClick={(event) => handleWhatsAppLinkClick(event, context.tenantPhone, buildReminderMessage(context), flash)}
       variant="whatsapp"
       full={full}
       size={size}
       aria-label={`Message ${context.tenantName} on WhatsApp`}
     >
-      {copied ? 'Copied' : 'Message'}
+      {copyResult === 'copied' ? 'Copied' : copyResult === 'blocked' ? 'Could not copy' : 'Message'}
     </ExternalButtonLink>
   );
 }
@@ -110,8 +80,7 @@ export function WhatsAppLink({
 export function WhatsAppButton({ context }: { context: ReminderContext }) {
   const [preview, setPreview] = useState(false);
   const message = buildReminderMessage(context);
-  const [copied, flash] = useCopiedFlash();
-  const onClick = whatsAppClickHandler(context.tenantPhone, message, flash);
+  const [copyResult, flash] = useCopyFlash();
 
   /*
    * Which route this opens — the app or WhatsApp Web — is a per-BROWSER choice
@@ -125,12 +94,14 @@ export function WhatsAppButton({ context }: { context: ReminderContext }) {
       <div className="flex flex-col gap-2 sm:flex-row">
         <ExternalButtonLink
           href={buildWhatsAppLink(context)}
-          onClick={onClick}
+          onClick={(event) => handleWhatsAppLinkClick(event, context.tenantPhone, message, flash)}
           variant="whatsapp"
           className="sm:flex-1"
           aria-label={`Message ${context.tenantName} on WhatsApp`}
         >
-          {copied ? 'Copied — paste it into WhatsApp' : 'Message on WhatsApp'}
+          {copyResult === 'copied'
+            ? 'Copied — paste it into WhatsApp'
+            : copyResult === 'blocked' ? 'Could not copy — try again' : 'Message on WhatsApp'}
         </ExternalButtonLink>
         <Button
           type="button"

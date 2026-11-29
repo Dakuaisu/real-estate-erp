@@ -1,4 +1,4 @@
-import { formatDate, formatMoney } from './format';
+import { formatDate, formatMonthLong, formatMoney } from './format';
 
 /**
  * WhatsApp click-to-chat only (Build Spec Section 7.5).
@@ -14,8 +14,44 @@ export type ReminderContext = {
   tenantPhone: string;
   propertyName: string;
   unitLabel?: string | null;
+  /**
+   * Rupees owed for ELECTRICITY AND CHARGES only. Rent is not priced by this
+   * system, so it is never part of this figure.
+   */
   totalOutstanding: number;
-  /** Oldest rent period still not fully covered, if any. */
+  /**
+   * The months whose rent nobody has ticked as received, oldest first, as
+   * period_start dates.
+   *
+   * The message names these months and does NOT put a figure against them. The
+   * tenant knows their own rent — it is fixed and it is in their agreement — so
+   * "plus rent for August" is both complete and true, where quoting a number the
+   * system does not hold would be neither.
+   */
+  unpaidRentMonths?: string[] | null;
+  /**
+   * totalOutstanding split by when it was raised: what this month put on the
+   * account, and what was still owed before it. They sum to totalOutstanding.
+   *
+   * OPTIONAL, and the message says nothing about the split unless BOTH are
+   * given. Only the follow-up query returns them; the tenant screen builds its
+   * reminder from get_tenant_page, which does not, and a half-known split is
+   * worse than none — "₹2,340 this month" beside a total of ₹11,912 with no
+   * account of the difference invites exactly the question it was meant to
+   * answer.
+   */
+  currentMonthDue?: number | null;
+  arrearsDue?: number | null;
+  /**
+   * Oldest rent period still not fully covered, if any.
+   *
+   * NO LONGER READ BY THE REMINDER. It carried "Your oldest amount has been due
+   * since 5 Jun 2026.", dropped at the client's request on 5 September 2026 as
+   * one sentence too many. Kept on the type because all four callers already
+   * hold the value and buildStatementMessage still uses the same idea, so
+   * restoring the sentence is a two-line change here rather than four files of
+   * churn to put the field back.
+   */
   oldestUnpaidDueDate?: string | null;
   /** Set only when the tenant has already given a date. */
   expectedPaymentDate?: string | null;
@@ -29,16 +65,118 @@ export type ReminderContext = {
  * Wording rules from Section 10: never "invoice", never "promise to pay".
  */
 
+/** "August 2026", "August and September 2026", "August, September and October 2026". */
+function monthList(months: string[]): string {
+  const names = months.map(formatMonthLong);
+  if (names.length === 1) return names[0];
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * What the tenant owes, in one clause.
+ *
+ * Two kinds of debt, described in the two ways they are actually known. The
+ * electricity and the charges carry a figure because the office worked it out
+ * and the tenant has no way to. The rent carries a month and no figure, because
+ * the opposite is true: it is fixed, it is in their agreement, and this system
+ * deliberately no longer holds it.
+ *
+ * Writing "the amount due is 5,000" while the tenant is also three months behind
+ * on rent would be a message they could screenshot and hold against the
+ * landlord. "5,000, plus rent for August, September and October" is the whole
+ * truth without the system pretending to know a number it does not.
+ *
+ * THE FIGURE IS NAMED AS "ELECTRICITY AND CHARGES", both of them, and that is
+ * not padding. totalOutstanding sums rent_dues of kind electricity AND kind
+ * charge — CAM, parking, maintenance — so calling it the electricity amount
+ * would be false the day a CAM rule is added to a lease, and false in the
+ * direction that matters: a tenant told they owe X "for electricity" when a
+ * third of it is CAM has been sent a wrong bill, in writing.
+ */
+/**
+ * " Of that, ₹9,572.02 is due from earlier months."
+ *
+ * ONE short sentence naming the arrears alone. It used to name both halves —
+ * this month's figure and the earlier one — and was followed by a second
+ * sentence dating the oldest unpaid line. The office asked for both to go on
+ * 5 September 2026: on a phone that is three sentences of arithmetic before the
+ * reader reaches the actual question, and of the two figures the arrears is the
+ * one that changes the conversation.
+ *
+ * "OF THAT," IS LOAD-BEARING, not filler. Without it, "₹9,572.02 is due from
+ * earlier months" sitting beside a total of ₹11,912.02 reads as a SECOND,
+ * additional debt — which is precisely the confusion this sentence exists to
+ * prevent. Keep the two figures visibly parts of one total.
+ *
+ * SILENT WHEN THE ARREARS ARE ZERO, which reverses the old rule deliberately.
+ * While the sentence named both halves, "and ₹0 is from earlier months" was the
+ * reassuring case and worth printing — it told a tenant who had paid every month
+ * that nobody was chasing them for history. Standing alone it says nothing: a
+ * tenant behind only on this month would read "Of that, ₹0.00 is due from
+ * earlier months" as a sentence with no content, and the total above it has
+ * already told them everything.
+ *
+ * Silent when either half is missing. See the note on ReminderContext: the
+ * tenant screen has no split to give, and a partial one misleads.
+ */
+function splitSentence(ctx: ReminderContext): string {
+  const current = ctx.currentMonthDue;
+  const arrears = ctx.arrearsDue;
+  /*
+   * Number.isFinite, not a null check, and this is the guard that matters during
+   * a deploy. The callers build these with Number(row.arrears_due), and until
+   * 20260822000900 is applied the RPC does not return that column — so the value
+   * is Number(undefined), which is NaN, and formatMoney renders NaN as "₹0". An
+   * app shipped ahead of its migration would tell every tenant that ₹0 is due
+   * from earlier months, under a correct total. Silence is right in that window.
+   *
+   * BOTH halves are still tested even though only the arrears is printed. A
+   * caller that cannot supply currentMonthDue has no split at all, and an
+   * arrears figure from such a caller cannot be checked against the total — the
+   * same reason this sentence has always been all-or-nothing.
+   */
+  if (!Number.isFinite(current as number) || !Number.isFinite(arrears as number)) return '';
+  if (ctx.totalOutstanding <= 0) return '';
+  if ((arrears as number) <= 0) return '';
+  return ` Of that, ${formatMoney(arrears)} is due from earlier months.`;
+}
+
+function owedClause(ctx: ReminderContext): string {
+  const money = ctx.totalOutstanding > 0 ? formatMoney(ctx.totalOutstanding) : null;
+  const months = ctx.unpaidRentMonths?.length ? monthList(ctx.unpaidRentMonths) : null;
+
+  const split = splitSentence(ctx);
+
+  if (money && months) {
+    return (
+      `The amount currently due for electricity and charges is ${money}, ` +
+      `plus rent for ${months}.${split}`
+    );
+  }
+  if (money) return `The amount currently due for electricity and charges is ${money}.${split}`;
+  if (months) return `Rent for ${months} is still due.`;
+  // Reached only if a reminder is sent to somebody who owes nothing, which the
+  // follow-up list will not do. Say nothing rather than say "0.00".
+  return '';
+}
+
+/**
+ * How every reminder signs off.
+ *
+ * One constant so the two variants cannot drift apart, and on its own line
+ * because a tenant reading this on a phone should be able to see at a glance who
+ * it is from before they read the amount.
+ */
+const SIGN_OFF = '\n( Maxtra team )';
+
+
 /** (a) Overdue, with no expected payment date on file. */
 function overdueMessage(ctx: ReminderContext): string {
   const place = ctx.unitLabel ? `${ctx.unitLabel}, ${ctx.propertyName}` : ctx.propertyName;
-  const since = ctx.oldestUnpaidDueDate
-    ? ` The oldest amount has been due since ${formatDate(ctx.oldestUnpaidDueDate)}.`
-    : '';
   return (
-    `Namaste ${ctx.tenantName}, this is a reminder about the rent due for ${place}. ` +
-    `The amount currently due is ${formatMoney(ctx.totalOutstanding)}.${since} ` +
-    `Please let us know when you will be able to make the payment. Thank you.`
+    `Namaste ${ctx.tenantName}, this is a reminder about the amount due for ${place}. ` +
+    `${owedClause(ctx)} ` +
+    `Please let us know when you will be able to make the payment. Thank you${SIGN_OFF}`
   );
 }
 
@@ -46,10 +184,9 @@ function overdueMessage(ctx: ReminderContext): string {
 function expectedDateMessage(ctx: ReminderContext): string {
   const place = ctx.unitLabel ? `${ctx.unitLabel}, ${ctx.propertyName}` : ctx.propertyName;
   return (
-    `Namaste ${ctx.tenantName}, you had mentioned you would be paying the rent due for ${place} ` +
-    `by ${formatDate(ctx.expectedPaymentDate)}. ` +
-    `The amount still due is ${formatMoney(ctx.totalOutstanding)}. ` +
-    `Could you please confirm the payment status? Thank you.`
+    `Namaste ${ctx.tenantName}, you had mentioned you would be paying the amount due for ${place} ` +
+    `by ${formatDate(ctx.expectedPaymentDate)}. ${owedClause(ctx)} ` +
+    `Could you please confirm the payment status? Thank you${SIGN_OFF}`
   );
 }
 
@@ -216,7 +353,7 @@ export function __resetWhatsAppTab(): void {
 }
 
 /**
- * Copy text without depending on the async clipboard API.
+ * Try the synchronous copy first, then wait for the modern clipboard API.
  *
  * navigator.clipboard needs a secure context and a permission that some managed
  * Chrome installs withhold, and these laptops are old and centrally managed. The
@@ -224,9 +361,10 @@ export function __resetWhatsAppTab(): void {
  * needs: a reminder that silently fails to copy is worse than one that uses an
  * old API.
  */
-function copyText(text: string): boolean {
+async function copyText(text: string): Promise<boolean> {
+  let el: HTMLTextAreaElement | undefined;
   try {
-    const el = document.createElement('textarea');
+    el = document.createElement('textarea');
     el.value = text;
     // Off-screen rather than hidden: display:none and visibility:hidden are not
     // selectable, and execCommand('copy') copies the SELECTION.
@@ -237,14 +375,15 @@ function copyText(text: string): boolean {
     document.body.appendChild(el);
     el.select();
     el.setSelectionRange(0, text.length);
-    const ok = document.execCommand('copy');
-    document.body.removeChild(el);
-    if (ok) return true;
+    if (document.execCommand('copy')) return true;
   } catch {
     /* fall through to the modern API */
+  } finally {
+    if (el?.parentNode) el.parentNode.removeChild(el);
   }
   try {
-    void navigator.clipboard?.writeText(text);
+    if (!navigator.clipboard) return false;
+    await navigator.clipboard.writeText(text);
     return true;
   } catch {
     return false;
@@ -271,7 +410,7 @@ export type StatementContext = {
   /** null for the whole account, "August 2026" for a single month. */
   monthLabel: string | null;
   /** One block per agreement on the statement. */
-  agreements: { place: string; lines: string[]; charged: number; stillDue: number }[];
+  agreements: { place: string; lines: string[]; rentLines: string[] }[];
   totalCharged: number;
   totalStillDue: number;
   /** What the tenant owes overall. In month mode this is usually the larger. */
@@ -289,20 +428,15 @@ export type StatementContext = {
  * The account statement's total IS what they owe, so it says so.
  */
 export function buildStatementMessage(ctx: StatementContext): string {
-  if (!ctx.monthLabel && ctx.totalOutstanding <= 0) {
+  if (!ctx.monthLabel && ctx.totalOutstanding <= 0 && !ctx.agreements.some((a) => a.rentLines.length > 0)) {
     return (
-      `Namaste ${ctx.tenantName}, our records show nothing outstanding on your account. ` +
+      `Namaste ${ctx.tenantName}, there are no pending items on this statement. ` +
       `Thank you.`
     );
   }
 
   const blocks = ctx.agreements
-    .map((a) => {
-      const heading = ctx.monthLabel
-        ? `${a.place} — ${formatMoney(a.charged)}`
-        : `${a.place} — ${formatMoney(a.stillDue)}`;
-      return `${heading}\n${a.lines.map((l) => `• ${l}`).join('\n')}`;
-    })
+    .map((a) => [a.place, ...[...a.rentLines, ...a.lines].map((l) => `• ${l}`)].join('\n'))
     .join('\n\n');
 
   const since = ctx.oldestUnpaidDueDate
@@ -312,7 +446,7 @@ export function buildStatementMessage(ctx: StatementContext): string {
   if (ctx.monthLabel) {
     const settled =
       ctx.totalStillDue < ctx.totalCharged
-        ? `\nAlready received against ${ctx.monthLabel}: ` +
+        ? `\nAlready received for bills in ${ctx.monthLabel}: ` +
           `${formatMoney(ctx.totalCharged - ctx.totalStillDue)}`
         : '';
 
@@ -320,14 +454,17 @@ export function buildStatementMessage(ctx: StatementContext): string {
     // the same figure under two names reads as a mistake.
     const account =
       ctx.totalOutstanding > ctx.totalStillDue
-        ? `\n\nTotal outstanding on your account, including earlier months: ` +
+        ? `\n\nElectricity and charges still due on your account, including earlier months: ` +
           `${formatMoney(ctx.totalOutstanding)}.${since}`
         : '';
 
     return (
       `Namaste ${ctx.tenantName}, here is the statement for ${ctx.monthLabel}.\n\n` +
-      `${blocks}\n\n` +
-      `Total for ${ctx.monthLabel}: ${formatMoney(ctx.totalCharged)}${settled}${account}\n\n` +
+      `${blocks}` +
+      (ctx.totalCharged > 0
+        ? `\n\nElectricity and charges for ${ctx.monthLabel}: ${formatMoney(ctx.totalCharged)}${settled}`
+        : '') +
+      `${account}\n\n` +
       `Please let us know if anything looks wrong. Thank you.`
     );
   }
@@ -335,7 +472,9 @@ export function buildStatementMessage(ctx: StatementContext): string {
   return (
     `Namaste ${ctx.tenantName}, here is a summary of what is currently outstanding.\n\n` +
     `${blocks}\n\n` +
-    `Total outstanding: ${formatMoney(ctx.totalOutstanding)}.${since}\n\n` +
+    (ctx.totalOutstanding > 0
+      ? `Electricity and charges still due: ${formatMoney(ctx.totalOutstanding)}.${since}\n\n`
+      : '') +
     `Please let us know when you will be able to make the payment, or if anything looks wrong. ` +
     `Thank you.`
   );
@@ -355,7 +494,7 @@ export function buildStatementWhatsAppLink(ctx: StatementContext): string {
  * does, and a blocked popup means the caller should let its own href carry the
  * click instead of doing nothing.
  */
-export function openWhatsApp(phone: string, message: string): WhatsAppOutcome {
+export function openWhatsApp(phone: string, message: string): WhatsAppOutcome | Promise<WhatsAppOutcome> {
   if (typeof window === 'undefined') return 'blocked';
 
   // On a phone wa.me hands to the installed app, which suspends the browser
@@ -368,7 +507,7 @@ export function openWhatsApp(phone: string, message: string): WhatsAppOutcome {
   const route = readWhatsAppRoute();
 
   if (route === 'copy') {
-    return copyText(message) ? 'copied' : 'blocked';
+    return copyText(message).then((copied) => copied ? 'copied' : 'blocked');
   }
 
   if (route === 'app') {
@@ -406,4 +545,20 @@ export function openWhatsApp(phone: string, message: string): WhatsAppOutcome {
   waTab = opened;
   opened.focus();
   return 'opened';
+}
+
+/** Preserve native link behavior for modified clicks and blocked popups. */
+export function handleWhatsAppLinkClick(
+  event: Pick<MouseEvent, 'metaKey' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'button' | 'preventDefault'>,
+  phone: string,
+  message: string,
+  onCopy: (outcome: WhatsAppOutcome) => void,
+) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+  // Popup handling stays synchronous, so the fallback href still works. In
+  // copy mode suppress navigation now, and report only the clipboard's result.
+  const outcome = openWhatsApp(phone, message);
+  if (outcome === 'blocked') return;
+  event.preventDefault();
+  if (typeof outcome !== 'string') void outcome.then(onCopy);
 }
