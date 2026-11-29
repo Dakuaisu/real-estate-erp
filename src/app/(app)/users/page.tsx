@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsOwnerAdmin } from '@/components/AppShell';
 import {
   createStaffUser,
@@ -32,7 +32,8 @@ import {
 } from '@/components/ui';
 import { friendlyDbError } from '@/lib/errors';
 import { formatIndianPhone } from '@/lib/phone';
-import { LIST_LIMIT, isTruncated } from '@/lib/query';
+import { LIST_LIMIT } from '@/lib/query';
+import { readCompleteStaffList, samePropertySet } from '@/lib/staff-properties';
 import { createClient } from '@/lib/supabase/client';
 import { ROLE_LABELS, type AppRole, type Profile } from '@/lib/types';
 
@@ -52,62 +53,53 @@ export default function UsersPage() {
   const [profiles, setProfiles] = useState<Profile[] | null>(null);
   /** null means not read yet, or the read failed — not that nobody is assigned. */
   const [assignments, setAssignments] = useState<Assignment[] | null>(null);
-  const [properties, setProperties] = useState<PropertyOption[]>([]);
+  const [properties, setProperties] = useState<PropertyOption[] | null>(null);
+  const [loadingAssignments, setLoadingAssignments] = useState(true);
+  const loadSequence = useRef(0);
   /** null means the lookup failed — not that nobody is revoked. */
   const [revoked, setRevoked] = useState<string[] | null>([]);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState<string | null>(null);
 
-  /*
-   * Four reads, four chances to fail, and only the first was being checked. The
-   * other three turned a failure into an empty array, which on this screen does
-   * not read as "something went wrong" — it reads as fact.
-   *
-   * The assignments one is the dangerous case. A manager whose properties failed
-   * to load looks like a manager with no properties, and the obvious repair is
-   * to assign them some — but set_property_assignments REPLACES the whole set,
-   * so acting on the empty screen destroys the real assignments. A transient
-   * read error becomes a permanent write.
-   *
-   * Not overwriting on failure is only half of that, and it was the half that
-   * did not matter: on a REFETCH the previous set is kept, but on FIRST load
-   * there is no previous set to keep, and the state started as [] — a known
-   * empty set. So the very case this was written for, the read failing before
-   * anything had ever loaded, still rendered every manager as unassigned and
-   * still offered Save. Hence null: not read is a third answer, distinct from
-   * none, and the screen says so and offers no way to act on it.
-   */
   const load = useCallback(async () => {
+    const request = ++loadSequence.current;
+    setLoadingAssignments(true);
     const supabase = createClient();
-    const [profileResult, assignmentResult, propertyResult, revokedResult] = await Promise.all([
+    const [profileResult, assignmentResult, propertyResult, revokedResult] = await Promise.allSettled([
       supabase
         .from('profiles')
         .select('id, role, name, phone, email, created_at')
         .order('name')
         .limit(LIST_LIMIT),
-      // Limited like every other list on the page. Unlimited, PostgREST's own
-      // max-rows cap would cut this silently, and a truncated assignments read
-      // produces exactly the under-assigned picture described above — with no
-      // error to say so, because nothing failed.
-      supabase.from('property_assignments').select('user_id, property_id').limit(LIST_LIMIT),
-      supabase.from('properties').select('id, name').order('name').limit(LIST_LIMIT),
+      readCompleteStaffList<Assignment>(
+        (from, to) => supabase.from('property_assignments')
+          .select('user_id, property_id', { count: 'exact' }).order('user_id').order('property_id').range(from, to),
+        (row) => `${row.user_id}/${row.property_id}`,
+      ),
+      readCompleteStaffList<PropertyOption>(
+        (from, to) => supabase.from('properties').select('id, name', { count: 'exact' }).order('id').range(from, to),
+        (row) => row.id,
+      ),
       getRevokedUserIds(),
     ]);
 
-    const failed = [profileResult.error, assignmentResult.error, propertyResult.error].find(
-      Boolean,
-    );
-    setError(failed ? friendlyDbError(failed.message) : null);
-
-    if (!profileResult.error) setProfiles((profileResult.data ?? []) as Profile[]);
-    if (!assignmentResult.error) setAssignments((assignmentResult.data ?? []) as Assignment[]);
-    if (!propertyResult.error) setProperties((propertyResult.data ?? []) as PropertyOption[]);
+    if (request !== loadSequence.current) return;
+    if (profileResult.status === 'fulfilled' && !profileResult.value.error) {
+      setProfiles((profileResult.value.data ?? []) as Profile[]);
+      setError(null);
+    } else {
+      setError(friendlyDbError(profileResult.status === 'fulfilled' ? profileResult.value.error?.message : null));
+    }
+    setAssignments(assignmentResult.status === 'fulfilled' ? assignmentResult.value : null);
+    setProperties(propertyResult.status === 'fulfilled'
+      ? propertyResult.value.sort((a, b) => a.name.localeCompare(b.name)) : null);
+    setLoadingAssignments(false);
 
     // Access is the one thing on this page that must not be guessed. If the Auth
     // API did not answer, the badges and the revoke button say so rather than
     // showing everybody as having access.
-    setRevoked(revokedResult.ok ? revokedResult.ids : null);
+    setRevoked(revokedResult.status === 'fulfilled' && revokedResult.value.ok ? revokedResult.value.ids : null);
   }, []);
 
   useEffect(() => {
@@ -121,6 +113,17 @@ export default function UsersPage() {
         <EmptyState title="Not available">Only the owner can manage staff accounts.</EmptyState>
       </>
     );
+  }
+
+  const propertyOptions = properties ?? [];
+  const propertyIds = new Set(propertyOptions.map((property) => property.id));
+  const complete = !loadingAssignments && assignments !== null && properties !== null;
+  function assignedIdsFor(userId: string): string[] | null {
+    if (!complete || !assignments) return null;
+    const ids = assignments.filter((row) => row.user_id === userId).map((row) => row.property_id);
+    // A property can disappear between the two reads; do not open a picker
+    // that cannot render an assignment included in the snapshot.
+    return ids.every((id) => propertyIds.has(id)) ? ids : null;
   }
 
   return (
@@ -144,45 +147,16 @@ export default function UsersPage() {
             that is held by the database, not by this screen.
           </ErrorState>
         ) : null}
-        {/*
-          Not shown as "None". A manager's properties are unknown here, and the
-          repair for "none" — assign them some — is the write that would replace
-          the real set with whatever this screen guessed, so it is not offered
-          either. What they can actually see is unaffected: that is RLS reading
-          property_assignments, not this list.
-
-          `profiles !== null` is what says the read has answered rather than not
-          started: all four settle in one Promise.all, so profiles landing means
-          assignments either landed too or failed. Without it this fires on every
-          first paint, under the loading skeleton.
-        */}
-        {profiles !== null && assignments === null ? (
-          <ErrorState title="Could not load which properties each manager has">
-            Names, roles and access below are right. Which properties each manager can see could
-            not be read, so it is neither shown nor open for editing until it loads — saving a set
-            that was never read would replace their real properties with a guess.
+        {!loadingAssignments && !complete ? (
+          <ErrorState title="Could not load the complete property lists" action={<Button onClick={() => void load()}>Try again</Button>}>
+            Property assignments cannot be edited until both lists finish loading.
           </ErrorState>
-        ) : null}
-        {/*
-          Not TruncationNote: its copy sends the reader off to narrow a search,
-          and this screen has none. The consequence is what has to be said
-          anyway, because it is not the usual "some rows are missing from a
-          list" — the rows missing here are somebody's properties.
-        */}
-        {isTruncated(assignments) ? (
-          <p className="rounded-control border border-line bg-surface-muted px-3 py-2.5 text-sm text-ink-muted">
-            Only the first <span className="numeric">{LIST_LIMIT.toLocaleString('en-IN')}</span>{' '}
-            property assignments could be read, and there are more. Some managers below will look
-            as though they have fewer properties than they do, so do not change anybody&apos;s
-            properties from this screen — Save replaces their whole set and would drop the ones not
-            shown here.
-          </p>
         ) : null}
         {created ? <SuccessNote>{created}</SuccessNote> : null}
 
         {creating ? (
           <NewStaffForm
-            properties={properties}
+            properties={propertyOptions}
             onCancel={() => setCreating(false)}
             onCreated={(message) => {
               setCreated(message);
@@ -202,14 +176,8 @@ export default function UsersPage() {
                 <StaffCard
                   key={profile.id}
                   profile={profile}
-                  properties={properties}
-                  assignedIds={
-                    assignments
-                      ? assignments
-                          .filter((a) => a.user_id === profile.id)
-                          .map((a) => a.property_id)
-                      : null
-                  }
+                  properties={propertyOptions}
+                  assignedIds={assignedIdsFor(profile.id)}
                   revoked={revoked ? revoked.includes(profile.id) : null}
                   onChanged={load}
                 />
@@ -235,14 +203,8 @@ export default function UsersPage() {
                     <StaffRow
                       key={profile.id}
                       profile={profile}
-                      properties={properties}
-                      assignedIds={
-                        assignments
-                          ? assignments
-                              .filter((a) => a.user_id === profile.id)
-                              .map((a) => a.property_id)
-                          : null
-                      }
+                      properties={propertyOptions}
+                      assignedIds={assignedIdsFor(profile.id)}
                       revoked={revoked ? revoked.includes(profile.id) : null}
                       onChanged={load}
                     />
@@ -374,32 +336,56 @@ function useStaffControls(
   onChanged: () => void,
 ) {
   const [editing, setEditing] = useState(false);
-  const [selected, setSelected] = useState<string[]>(assignedIds ?? []);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [editingFrom, setEditingFrom] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    setSelected(assignedIds ?? []);
-  }, [assignedIds?.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const canSave = assignedIds !== null && editingFrom !== null && samePropertySet(assignedIds, editingFrom);
+
+  function changeEditing(open: boolean) {
+    if (open && assignedIds === null) return;
+    setError(null);
+    setEditing(open);
+    setSelected(open ? [...(assignedIds ?? [])] : []);
+    setEditingFrom(open ? assignedIds : null);
+  }
 
   async function saveAssignments() {
-    // The second lock on the door the callers already keep shut: with the set
-    // unknown, `selected` is [] because there was nothing to seed it from, and
-    // set_property_assignments REPLACES the whole set. Saving here would delete
-    // every assignment the manager actually has.
-    if (assignedIds === null) return;
+    if (busy || !canSave || !editingFrom) return;
+    if (samePropertySet(editingFrom, selected)) {
+      changeEditing(false);
+      return;
+    }
 
     setError(null);
     setBusy(true);
-    const result = await setPropertyAssignments(profile.id, selected);
-    setBusy(false);
-
-    if (!result.ok) {
-      setError(result.error);
-      return;
+    // Recheck this manager's complete set before replacing it, even if the
+    // page has not refetched since a different owner edited it.
+    try {
+      const supabase = createClient();
+      const latest = await readCompleteStaffList<{ property_id: string }>(
+        (from, to) => supabase.from('property_assignments').select('property_id', { count: 'exact' })
+          .eq('user_id', profile.id).order('property_id').range(from, to),
+        (row) => row.property_id,
+      );
+      if (!samePropertySet(editingFrom, latest.map((row) => row.property_id))) {
+        setError('Assignments changed while you were editing. Cancel and reopen Properties before saving.');
+        onChanged();
+        return;
+      }
+      const result = await setPropertyAssignments(profile.id, selected);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      changeEditing(false);
+      onChanged();
+    } catch {
+      setError('Could not verify or save the assignments. Reload the list before trying again.');
+    } finally {
+      setBusy(false);
     }
-    setEditing(false);
-    onChanged();
   }
 
   async function toggleAccess(revoked: boolean) {
@@ -437,17 +423,15 @@ function useStaffControls(
 
   return {
     editing,
-    setEditing,
+    setEditing: changeEditing,
+    canSave,
     selected,
     setSelected,
     busy,
     error,
     saveAssignments,
     toggleAccess,
-    reset: () => {
-      setSelected(assignedIds ?? []);
-      setEditing(false);
-    },
+    reset: () => changeEditing(false),
   };
 }
 
@@ -575,14 +559,15 @@ function StaffRow({
         <tr className="bg-sunken">
           <Td colSpan={5}>
             <p className="mb-2 text-sm font-medium text-ink">Which properties can they see?</p>
-            <PropertyPicker properties={properties} selected={c.selected} onChange={c.setSelected} />
+            {assignedIds !== null ? <PropertyPicker properties={properties} selected={c.selected} onChange={c.setSelected} /> : null}
+            {!c.canSave ? <p className="text-sm text-ink-muted">Reopen Properties after the lists finish reloading.</p> : null}
             {c.error ? (
               <div className="mt-3">
                 <ErrorNote>{c.error}</ErrorNote>
               </div>
             ) : null}
             <div className="mt-3 flex gap-2">
-              <Button size="sm" disabled={c.busy} onClick={c.saveAssignments}>
+              <Button size="sm" disabled={c.busy || !c.canSave} onClick={c.saveAssignments}>
                 {c.busy ? 'Saving…' : 'Save'}
               </Button>
               <Button variant="ghost" size="sm" onClick={c.reset}>
@@ -644,25 +629,22 @@ function StaffCard({
 
       {isManager ? (
         <div className="mt-3 border-t border-line pt-3">
-          {/* Unknown: the summary says so, and there is nothing to change it
-              with — see the note on the desktop row's Properties button. */}
-          {assignedIds === null ? (
-            <p className="text-sm text-ink-muted">{assignmentSummary(assignedIds)}</p>
-          ) : c.editing ? (
+          {c.editing ? (
             <>
               <p className="mb-2 text-sm font-medium text-ink">Which properties can they see?</p>
-              <PropertyPicker
+              {assignedIds !== null ? <PropertyPicker
                 properties={properties}
                 selected={c.selected}
                 onChange={c.setSelected}
-              />
+              /> : null}
+              {!c.canSave ? <p className="text-sm text-ink-muted">Reopen Properties after the lists finish reloading.</p> : null}
               {c.error ? (
                 <div className="mt-3">
                   <ErrorNote>{c.error}</ErrorNote>
                 </div>
               ) : null}
               <div className="mt-3 flex gap-2">
-                <Button full disabled={c.busy} onClick={c.saveAssignments}>
+                <Button full disabled={c.busy || !c.canSave} onClick={c.saveAssignments}>
                   {c.busy ? 'Saving…' : 'Save'}
                 </Button>
                 <Button variant="ghost" onClick={c.reset}>
@@ -673,9 +655,11 @@ function StaffCard({
           ) : (
             <>
               <p className="text-sm text-ink-muted">{assignmentSummary(assignedIds)}</p>
-              <Button variant="secondary" full className="mt-2" onClick={() => c.setEditing(true)}>
-                Change properties
-              </Button>
+              {assignedIds !== null ? (
+                <Button variant="secondary" full className="mt-2" onClick={() => c.setEditing(true)}>
+                  Change properties
+                </Button>
+              ) : null}
             </>
           )}
         </div>
