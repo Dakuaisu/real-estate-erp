@@ -13,6 +13,11 @@
 # testing
 /coverage
 
+# Per-machine agent tooling state. .claude/launch.json is shared configuration
+# and stays tracked; settings.local.json is one developer's accumulated
+# tool-permission allowlist and has no meaning on anybody else's machine.
+.claude/settings.local.json
+
 # next.js
 /.next/
 /out/
