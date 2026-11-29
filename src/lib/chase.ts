@@ -104,3 +104,28 @@ export function clearChase(): void {
     /* nothing to do */
   }
 }
+
+/**
+ * What a follow-up row owes, as one short phrase.
+ *
+ * Two debts, described the two ways they are actually known: electricity and
+ * charges in rupees, rent in months. Since 20260822000800 this system does not
+ * hold what rent is worth, so `total_outstanding` is utilities only — printing
+ * it alone would show ₹0.00 against a tenant three months behind on rent, which
+ * is the most misleading number the collections screen could possibly show.
+ *
+ * Returns the money and the months separately so the caller can style them; the
+ * two are never added together, because they are not the same kind of thing.
+ */
+export function owedSummary(totalOutstanding: number, unpaidRentMonths: string[] | null | undefined) {
+  const money = Number(totalOutstanding) || 0;
+  const months = unpaidRentMonths?.length ?? 0;
+  return {
+    money,
+    months,
+    /** "2 months rent", "1 month rent", or null when nothing is owed on rent. */
+    rentLabel: months === 0 ? null : months === 1 ? '1 month rent' : `${months} months rent`,
+    /** True when there is genuinely nothing to show a figure for. */
+    moneyOnly: months === 0,
+  };
+}

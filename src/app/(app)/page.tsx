@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useCanLogPayments } from '@/components/AppShell';
 import { BalanceBreakdown } from '@/components/BalanceBreakdown';
+import { MarkRentReceived, RentTickAnnouncement } from '@/components/MarkRentReceived';
 import { RentGenerationNotice, useRentGenerationHealth } from '@/components/RentGenerationNotice';
 import { WhatsAppLink } from '@/components/WhatsAppButton';
 import { SkeletonList } from '@/components/skeletons';
@@ -27,7 +28,7 @@ Badge,
   Tr,
   TruncationNote,
 } from '@/components/ui';
-import { startChase } from '@/lib/chase';
+import { owedSummary, startChase } from '@/lib/chase';
 import { formatDate, formatLateness, formatMoney } from '@/lib/format';
 import { formatIndianPhone } from '@/lib/phone';
 import { LIST_LIMIT, isTruncated, keys } from '@/lib/query';
@@ -48,6 +49,13 @@ import type { FollowUpRow, LeaseBalance } from '@/lib/types';
 export default function FollowUpTodayPage() {
   const router = useRouter();
   const [openLease, setOpenLease] = useState<string | null>(null);
+  /*
+   * The last rent month ticked, for the live region below the header. Owned by
+   * this page rather than the row: ticking a tenant's last outstanding month
+   * drops them from this list, so the control that would have reported success
+   * has unmounted by the time there is anything to say.
+   */
+  const [ticked, setTicked] = useState<string | null>(null);
 
   const { data, error, isPending, isFetching, refetch } = useQuery({
     queryKey: keys.followUp,
@@ -73,6 +81,15 @@ export default function FollowUpTodayPage() {
   const partial = isTruncated(rows);
   const refreshing = isFetching && !isPending;
   const total = (rows ?? []).reduce((sum, row) => sum + Number(row.total_outstanding), 0);
+  /*
+   * How many tenancies owe rent, counted separately from the money.
+   *
+   * The headline figure above is electricity and charges only. Presenting it as
+   * "the amount outstanding" without this would tell the owner the portfolio is
+   * owed a fraction of what it is actually owed — the rent is simply not a
+   * number this system holds any more.
+   */
+  const rentBehind = (rows ?? []).filter((row) => (row.unpaid_rent_months?.length ?? 0) > 0).length;
 
   return (
     <>
@@ -113,7 +130,17 @@ export default function FollowUpTodayPage() {
             <MetaStats
               items={[
                 { label: 'To follow up', value: rows.length },
-                { label: 'Due in total', value: formatMoney(total) },
+                /*
+                  "Charges due" rather than "Due in total", because that is what
+                  it now is: electricity and charges. Rent has no figure in this
+                  system, so it is counted beside the money rather than added to
+                  it — labelling utilities alone as the total would understate
+                  the portfolio by the whole rent book.
+                */
+                { label: 'Charges due', value: formatMoney(total) },
+                ...(rentBehind > 0
+                  ? [{ label: 'Owing rent', value: `${rentBehind} ${rentBehind === 1 ? 'tenancy' : 'tenancies'}` }]
+                  : []),
               ]}
             />
           ) : undefined
@@ -127,6 +154,8 @@ export default function FollowUpTodayPage() {
         * for a manager or an accountant.
         */}
       <RentGenerationNotice />
+
+      <RentTickAnnouncement month={ticked} />
 
       {partial ? <TruncationNote noun="tenants to follow up with" limit={LIST_LIMIT} /> : null}
 
@@ -166,6 +195,7 @@ export default function FollowUpTodayPage() {
                 row={row}
                 open={openLease === row.lease_id}
                 onToggle={() => setOpenLease(openLease === row.lease_id ? null : row.lease_id)}
+                onTicked={setTicked}
               />
             ))}
           </ul>
@@ -191,6 +221,7 @@ export default function FollowUpTodayPage() {
                     row={row}
                     open={openLease === row.lease_id}
                     onToggle={() => setOpenLease(openLease === row.lease_id ? null : row.lease_id)}
+                    onTicked={setTicked}
                   />
                 ))}
               </tbody>
@@ -223,6 +254,12 @@ function reminderContext(row: FollowUpRow) {
     propertyName: row.property_name,
     unitLabel: row.unit_label,
     totalOutstanding: Number(row.total_outstanding),
+    // The same figure split by when it was raised, so the message can say what
+    // is this month's and what is genuinely behind.
+    currentMonthDue: Number(row.current_month_due),
+    arrearsDue: Number(row.arrears_due),
+    // Named, never priced — the tenant knows their own rent.
+    unpaidRentMonths: row.unpaid_rent_months ?? [],
     oldestUnpaidDueDate: row.oldest_unpaid_due_date,
     expectedPaymentDate: row.expected_payment_date,
   };
@@ -258,12 +295,15 @@ function FollowUpTableRow({
   row,
   open,
   onToggle,
+  onTicked,
 }: {
   row: FollowUpRow;
   open: boolean;
   onToggle: () => void;
+  onTicked: (month: string) => void;
 }) {
   const canLogPayments = useCanLogPayments();
+  const owed = owedSummary(Number(row.total_outstanding), row.unpaid_rent_months);
 
   return (
     <>
@@ -298,14 +338,39 @@ function FollowUpTableRow({
         </Td>
 
         <Td align="right">
-          <span className="numeric text-base font-semibold text-critical">
-            {formatMoney(row.total_outstanding)}
+          {/*
+            Money and months, never summed. total_outstanding is electricity and
+            charges only since 20260822000800, so printing it alone would read
+            ₹0.00 against a tenant months behind on rent.
+          */}
+          <span className="flex flex-col items-end gap-0.5">
+            {owed.money > 0 ? (
+              <span className="numeric text-base font-semibold text-critical">
+                {formatMoney(owed.money)}
+              </span>
+            ) : null}
+            {owed.rentLabel ? (
+              <span className="text-sm font-medium text-critical">{owed.rentLabel}</span>
+            ) : null}
           </span>
         </Td>
 
         <Td align="right">
-          <div className="flex items-center justify-end gap-2">
+          {/* flex-wrap: four controls on a narrow laptop would otherwise push the
+              breakdown toggle out of the cell rather than dropping to a line. */}
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <WhatsAppLink context={reminderContext(row)} size="sm" />
+            {/*
+              The reason this screen exists is to be worked down, and "they've
+              paid the rent" was the one outcome that sent you somewhere else to
+              record it. It ticks the oldest outstanding month; see the component.
+            */}
+            <MarkRentReceived
+              leaseId={row.lease_id}
+              months={row.unpaid_rent_months}
+              size="sm"
+              onDone={onTicked}
+            />
             {canLogPayments ? (
               <ButtonLink href={`/leases/${row.lease_id}/log-payment`} size="sm">
                 Log payment
@@ -359,12 +424,15 @@ function FollowUpCard({
   row,
   open,
   onToggle,
+  onTicked,
 }: {
   row: FollowUpRow;
   open: boolean;
   onToggle: () => void;
+  onTicked: (month: string) => void;
 }) {
   const canLogPayments = useCanLogPayments();
+  const owed = owedSummary(Number(row.total_outstanding), row.unpaid_rent_months);
 
   return (
     <Card as="li" className="p-4">
@@ -381,9 +449,12 @@ function FollowUpCard({
           </p>
         </div>
         <div className="shrink-0 text-right">
-          <p className="numeric text-lg font-semibold text-critical">
-            {formatMoney(row.total_outstanding)}
-          </p>
+          {owed.money > 0 ? (
+            <p className="numeric text-lg font-semibold text-critical">{formatMoney(owed.money)}</p>
+          ) : null}
+          {owed.rentLabel ? (
+            <p className="text-base font-semibold text-critical">{owed.rentLabel}</p>
+          ) : null}
           <p className="text-xs text-ink-subtle">due</p>
         </div>
       </div>
@@ -405,6 +476,21 @@ function FollowUpCard({
             Open lease
           </ButtonLink>
         )}
+      </div>
+
+      {/*
+        On its own line rather than in the grid above: it is the action that
+        finishes with this tenant, and pairing it with Log payment in a two-up
+        would put "they paid the rent" and "they paid some money" a thumb-width
+        apart on a phone, which is exactly the mis-tap worth designing out.
+      */}
+      <div className="mt-2">
+        <MarkRentReceived
+          leaseId={row.lease_id}
+          months={row.unpaid_rent_months}
+          full
+          onDone={onTicked}
+        />
       </div>
 
       <div className="mt-2 flex items-center gap-2">

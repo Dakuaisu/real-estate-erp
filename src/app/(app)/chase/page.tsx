@@ -3,16 +3,18 @@
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useEffect, useState } from 'react';
+import { MarkRentReceived, RentTickAnnouncement } from '@/components/MarkRentReceived';
 import { SkeletonForm } from '@/components/skeletons';
 import {
   Button,
   ButtonLink,
   EmptyState,
+  ErrorNote,
   ErrorState,
   PageHeader,
   Panel,
 } from '@/components/ui';
-import { advanceChase, clearChase, readChaseQueue, rewindChase } from '@/lib/chase';
+import { advanceChase, clearChase, owedSummary, readChaseQueue, rewindChase } from '@/lib/chase';
 import { formatDate, formatMoney } from '@/lib/format';
 import { LIST_LIMIT, keys } from '@/lib/query';
 import { rpc } from '@/lib/rpc';
@@ -52,6 +54,14 @@ export default function ChasePage() {
   // A copy shows nothing on screen by itself, so the flow has to say so or it
   // reads as a dead button.
   const [copied, setCopied] = useState(false);
+  const [copyPending, setCopyPending] = useState(false);
+  const [sendErrorFor, setSendErrorFor] = useState<string | null>(null);
+  /*
+   * The last rent month ticked, for the live region. Held by the page rather
+   * than the button because ticking a tenant's last outstanding month drops them
+   * from the list, unmounting the control that would otherwise report it.
+   */
+  const [ticked, setTicked] = useState<string | null>(null);
 
   const refresh = useCallback(() => setQueue(readChaseQueue()), []);
 
@@ -159,7 +169,7 @@ export default function ChasePage() {
             payment has been recorded.
           </p>
           <div className="mt-4">
-            <Button onClick={() => setQueue(advanceChase())}>Next tenant</Button>
+            <Button disabled={copyPending} onClick={() => setQueue(advanceChase())}>Next tenant</Button>
           </div>
         </Panel>
       </div>
@@ -172,24 +182,40 @@ export default function ChasePage() {
     propertyName: row.property_name,
     unitLabel: row.unit_label,
     totalOutstanding: Number(row.total_outstanding),
+    // Split by when it was raised: this month against everything before it.
+    currentMonthDue: Number(row.current_month_due),
+    arrearsDue: Number(row.arrears_due),
+    /*
+     * The months, not a figure. The message says "plus rent for August 2026"
+     * because this system does not hold what rent is worth and the tenant does —
+     * it is fixed and it is in their agreement. Quoting only the electricity
+     * total to somebody three months behind would be a message they could
+     * screenshot and hold against the landlord.
+     */
+    unpaidRentMonths: row.unpaid_rent_months ?? [],
     oldestUnpaidDueDate: row.oldest_unpaid_due_date,
     expectedPaymentDate: row.expected_payment_date,
   };
+  const owed = owedSummary(Number(row.total_outstanding), row.unpaid_rent_months);
   const message = buildReminderMessage(context);
 
-  function send() {
-    /*
-     * Open first, and only move on if it actually opened.
-     *
-     * openWhatsApp returns false when the browser blocked the popup, and
-     * advancing then would skip somebody who was never messaged — which is the
-     * one failure here that costs money rather than time. The window.open call
-     * has to happen inside the click for the browser to allow it at all, so
-     * this ordering is forced as well as correct.
-     */
-    const outcome = openWhatsApp(context.tenantPhone, message);
-    if (outcome === 'blocked') return;
-    if (outcome === 'copied') setCopied(true);
+  async function send() {
+    if (copyPending) return;
+    setSendErrorFor(null);
+    setCopied(false);
+    // Open from the click itself. Only copy mode waits for confirmation.
+    const result = openWhatsApp(context.tenantPhone, message);
+    if (typeof result !== 'string') setCopyPending(true);
+    const outcome = typeof result === 'string' ? result : await result;
+    setCopyPending(false);
+    if (outcome === 'blocked') {
+      setSendErrorFor(leaseId);
+      return;
+    }
+    // The clipboard may have waited for permission, so the queue may have changed.
+    const current = readChaseQueue();
+    if (current?.leaseIds[current.position] !== leaseId) return;
+    setCopied(outcome === 'copied');
     setQueue(advanceChase());
   }
 
@@ -197,13 +223,27 @@ export default function ChasePage() {
     <div className="max-w-2xl">
       {header}
       <Progress position={queue.position} total={total} />
+      <RentTickAnnouncement month={ticked} />
 
       <Panel
         title={row.tenant_name}
         description={`${row.unit_label}, ${row.property_name}`}
         actions={
-          <span className="numeric text-base font-semibold text-critical">
-            {formatMoney(row.total_outstanding)}
+          /*
+            Money and months side by side, never summed. Printing
+            total_outstanding alone would show ₹0.00 against a tenant three
+            months behind on rent, because that figure is electricity and
+            charges only.
+          */
+          <span className="flex flex-col items-end gap-0.5">
+            {owed.money > 0 ? (
+              <span className="numeric text-base font-semibold text-critical">
+                {formatMoney(owed.money)}
+              </span>
+            ) : null}
+            {owed.rentLabel ? (
+              <span className="text-sm font-medium text-critical">{owed.rentLabel}</span>
+            ) : null}
           </span>
         }
       >
@@ -220,12 +260,39 @@ export default function ChasePage() {
         </p>
 
         <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-          <Button variant="whatsapp" className="sm:flex-1" onClick={send}>
-            Message on WhatsApp
+          <Button variant="whatsapp" className="sm:flex-1" disabled={copyPending} onClick={send}>
+            {copyPending ? 'Copying…' : 'Message on WhatsApp'}
           </Button>
-          <Button variant="secondary" onClick={() => setQueue(advanceChase())}>
+          <Button variant="secondary" disabled={copyPending} onClick={() => setQueue(advanceChase())}>
             Skip
           </Button>
+        </div>
+        {sendErrorFor === leaseId ? (
+          <div className="mt-2"><ErrorNote>Could not open WhatsApp or copy this message. Try again or change the route in Settings.</ErrorNote></div>
+        ) : null}
+
+        {/*
+          Mid-round, a tenant often says they have already paid — and until now
+          the only way to record that was to leave the round, open the agreement
+          and lose your place. This ticks the oldest outstanding month without
+          moving. It deliberately does NOT advance the queue: the person is still
+          in front of you, and they may owe electricity as well as the rent just
+          ticked. Use Skip or Message once you are actually done with them.
+        */}
+        {/*
+          key: this Panel is a fixed slot that different tenants pass through, so
+          without an identity tied to the lease React would reuse the same
+          instance and carry one tenant's in-flight or failed tick onto the next
+          tenant's name.
+        */}
+        <div className="mt-2">
+          <MarkRentReceived
+            key={row.lease_id}
+            leaseId={row.lease_id}
+            months={row.unpaid_rent_months}
+            full
+            onDone={setTicked}
+          />
         </div>
 
         {/*
@@ -241,7 +308,7 @@ export default function ChasePage() {
 
       <div className="mt-4 flex items-center gap-4">
         {queue.position > 0 ? (
-          <Button variant="ghost" size="sm" onClick={() => setQueue(rewindChase())}>
+          <Button variant="ghost" size="sm" disabled={copyPending} onClick={() => setQueue(rewindChase())}>
             Back one
           </Button>
         ) : null}
