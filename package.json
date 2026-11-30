@@ -4,12 +4,6 @@
   "private": true,
   "sideEffects": false,
   "description": "Rent collections for a multi-property residential and commercial portfolio.",
-  "license": "UNLICENSED",
-  "author": "TODO: developer or firm name <email>",
-  "repository": {
-    "type": "git",
-    "url": "TODO: git+https://github.com/<client-account>/<repo>.git"
-  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
