@@ -46,15 +46,14 @@
 -- attach any tenant to their own unit" and "a manager cannot reach a tenant they
 -- have not been given" cannot both hold. What remains is the trace: the lease
 -- INSERT writes an audit_log row naming the actor, so the act is attributable
--- even though it is not preventable. Recorded in ASSUMPTIONS 2.8.
+-- even though it is not preventable.
 --
 -- THE HONESTY PROBLEM this migration also has to solve. get_tenant_directory()
 -- and get_tenant_page() are SECURITY INVOKER, so their joins over leases/units/
 -- properties stay RLS-scoped — which is right. But it means a tenant leasing
 -- only elsewhere comes back with lease_count = 0 and total_outstanding = 0, and
 -- the screens would draw that as "No lease yet" and a settled balance. On a
--- collections tool that is a false statement, not a partial one, and it is the
--- failure ASSUMPTIONS 6.11 exists to stop. Both functions therefore also return
+-- collections tool that is a false statement, not a partial one. Both functions return
 -- hidden_lease_count, and the UI branches on it.
 --
 -- It is a COUNT, not a boolean, because the owner's requirement is precisely the
@@ -81,7 +80,7 @@
 -- Note what this policy no longer does: it does not read public.tenants. The
 -- old `created_by = ...` and `id in (select my_tenant_ids())` branches both did,
 -- and my_tenant_ids()'s comment at 20260803000500:74-76 exists entirely to
--- explain why that was survivable during INSERT ... RETURNING (ASSUMPTIONS 5.20).
+-- explain why that was survivable during INSERT ... RETURNING.
 -- That hazard is now gone from this policy altogether.
 -- -----------------------------------------------------------------------------
 drop policy if exists tenants_select on public.tenants;
@@ -259,7 +258,7 @@ as $$
            u.label       as unit_label,
            pr.name       as property_name,
            -- Floored per lease, not per tenant: someone 5,000 in credit on one
-           -- flat and 5,000 in arrears on another owes 5,000 (ASSUMPTIONS 3.14).
+           -- flat and 5,000 in arrears on another owes 5,000.
            greatest(coalesce(d.total_due, 0) - coalesce(p.total_paid, 0), 0) as outstanding
     from public.leases l
     join public.units u       on u.id = l.unit_id

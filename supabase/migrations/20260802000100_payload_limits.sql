@@ -251,8 +251,8 @@ comment on function public.get_lease_page(uuid, int, int, int) is
 -- breakdown that nothing on that page displays. The full FIFO walk is still one
 -- call away on the lease itself.
 --
--- Outstanding is floored per lease, matching get_tenant_directory() and
--- ASSUMPTIONS 3.14: credit on one unit must not cancel arrears on another.
+-- Outstanding is floored per lease, matching get_tenant_directory():
+-- credit on one unit must not cancel arrears on another.
 -- -----------------------------------------------------------------------------
 create or replace function public.get_tenant_page(p_tenant_id uuid)
 returns jsonb

@@ -44,7 +44,7 @@
 -- Three rules, in order of precedence:
 --
 --   1. Never behind the lease's own first billed month. This is the existing
---      "don't invent history" rule (ASSUMPTIONS 5.21) that stops a portfolio
+--      "don't invent history" rule that stops a portfolio
 --      imported mid-tenancy being handed twelve months of fabricated debt.
 --   2. Otherwise, the month the tenancy began.
 --   3. And never earlier than the month AFTER the agreement it renewed was last

@@ -46,8 +46,8 @@ export type ReminderContext = {
    * Oldest rent period still not fully covered, if any.
    *
    * NO LONGER READ BY THE REMINDER. It carried "Your oldest amount has been due
-   * since 5 Jun 2026.", dropped at the client's request on 5 September 2026 as
-   * one sentence too many. Kept on the type because all four callers already
+   * since 5 Jun 2026." Omitting that sentence keeps the reminder short.
+   * Kept on the type because all four callers already
    * hold the value and buildStatementMessage still uses the same idea, so
    * restoring the sentence is a two-line change here rather than four files of
    * churn to put the field back.
@@ -58,11 +58,9 @@ export type ReminderContext = {
 };
 
 /**
- * Default message templates. Exact wording is to be confirmed with the client
- * before launch (Section 7.5) — these are reasonable defaults so the flow is
- * testable end to end. Edit the two functions below and nothing else.
+ * Default message templates for manual WhatsApp reminders.
  *
- * Wording rules from Section 10: never "invoice", never "promise to pay".
+ * Wording rules: never "invoice", never "promise to pay".
  */
 
 /** "August 2026", "August and September 2026", "August, September and October 2026". */

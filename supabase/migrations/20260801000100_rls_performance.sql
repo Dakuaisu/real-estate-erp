@@ -50,8 +50,8 @@
 -- Only SELECT policies. Every INSERT, UPDATE and DELETE policy is left exactly
 -- as it was, for a reason worth stating plainly: the id sets below include the
 -- portfolio-wide readers, because owner_admin and accountant can both READ
--- everything. Reusing them in a write policy would hand the accountant — who is
--- read-only by design (ASSUMPTIONS 2.1) — write access to the entire portfolio.
+-- everything. Reusing them in a write policy would give the read-only
+-- accountant write access to the entire portfolio.
 -- Write policies act on one row at a time, so their per-row cost is irrelevant
 -- and there is nothing to gain by touching them.
 --
@@ -222,7 +222,7 @@ create policy deposit_entries_select on public.deposit_entries
   for select to authenticated
   using (lease_id in (select public.my_lease_ids()));
 
--- documents is polymorphic (ASSUMPTIONS 5.5): entity_id points at a property or
+-- documents is polymorphic: entity_id points at a property or
 -- a tenant depending on entity_type, so the check branches on the type rather
 -- than being one membership test.
 drop policy if exists documents_select on public.documents;

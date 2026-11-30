@@ -66,7 +66,7 @@ export function LeaseChargesPanel({
 
   /*
    * Correcting the amount is an UPDATE, which is why both roles can do it:
-   * ASSUMPTIONS 2.6c draws the line at deleting, not at correcting. Until now
+   * Only an owner/admin can delete a charge. Until now
    * the panel offered no update control at all, so the only way to fix a
    * mistyped figure was Remove-and-re-add — and Remove is owner-only, which left
    * a property manager unable to correct their own typing error at all. Worse,
@@ -82,8 +82,7 @@ export function LeaseChargesPanel({
    * Months already raised keep the old amount. raise_new_charge_trg is AFTER
    * INSERT only (20260731000400_charges.sql:246-249), and generate_rent_dues
    * reads the rule fresh each month, so an UPDATE reaches months not yet billed
-   * and nothing else. That is the safe half of the failed attempt 2 recorded in
-   * ASSUMPTIONS 5.25 — re-pricing months already raised is what put settled
+   * and nothing else. Re-pricing months already raised is what put settled
    * tenants back into arrears, and this does not do it.
    */
   async function saveAmount(charge: LeaseCharge) {
@@ -115,7 +114,7 @@ export function LeaseChargesPanel({
      * A row the UPDATE policy filters out is zero rows, not an error — so
      * without the select/maybeSingle above and this branch, a refusal would look
      * exactly like a save and the old figure would reappear on the next refetch
-     * with nothing said. Same shape as the read-failure rule in ASSUMPTIONS 6.11.
+     * with nothing said.
      */
     if (!saved) {
       setError('That charge could not be corrected — it is not on a property you manage.');

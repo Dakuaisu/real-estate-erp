@@ -33,8 +33,7 @@
 -- successor agreement is raised a month its predecessor already billed, so one
 -- unit shows the same month owed on two leases.
 --
--- ASSUMPTIONS.md:1084-1092 states the invariant being protected here: catch-up
--- must heal a gap without inventing history.
+-- Catch-up must heal a gap without inventing history.
 --
 -- 2. THE IST CALENDAR-DAY FIX WAS SILENTLY REVERTED.
 --

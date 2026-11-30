@@ -11,8 +11,8 @@
 -- ---------------------------------------------------------------------------
 -- The rule that makes this arithmetic non-obvious
 -- ---------------------------------------------------------------------------
--- Allocation is per lease (ASSUMPTIONS 1.2) and the total is floored per lease
--- (3.14). A tenant ₹5,000 in credit on one flat and ₹5,000 behind on another owes
+-- Allocation is per lease and the total is floored per lease.
+-- A tenant ₹5,000 in credit on one flat and ₹5,000 behind on another owes
 -- ₹5,000 and must not read as settled — so the floor is applied to each
 -- agreement BEFORE summing, never to the sum. Summing raw balances would net the
 -- credit against the arrears, which is both wrong and wrong in the direction

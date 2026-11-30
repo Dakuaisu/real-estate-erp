@@ -261,8 +261,8 @@ begin
      returning id
   $q$, 1);
 
-  -- And deleting it is still not theirs to do: ASSUMPTIONS 2.6c draws the line
-  -- at removing money from a balance, not at correcting a figure. A DELETE the
+  -- Managers may correct the amount but may not remove money from a balance.
+  -- A DELETE the
   -- USING clause filters out is zero rows, not an error.
   perform public._assert_no_rows('but not delete it', $q$
     delete from public.lease_charges

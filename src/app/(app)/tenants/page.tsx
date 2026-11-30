@@ -307,7 +307,7 @@ function TenantCard({ tenant }: { tenant: TenantDirectoryRow }) {
    * empty arrays and a zero balance — byte-identical to a tenant nobody has
    * placed yet. Drawing that as "No lease yet" with a Settled badge asserts two
    * things that are false, on the screen the office uses to decide who to chase.
-   * hidden_lease_count is what tells the two apart (ASSUMPTIONS 6.11, 2.8).
+   * hidden_lease_count is what tells the two apart.
    *
    * The mixed case is the one to keep in mind: a tenant with one agreement here
    * and one elsewhere has a real balance AND a short one. It gets the figure,

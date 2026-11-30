@@ -32,7 +32,7 @@
 -- BRAND-NEW PRODUCTION DATABASE answers exactly the same way a fresh local one
 -- does: no to both. So during the window between applying the migrations and
 -- entering the first real record — precisely the window a deployment is in —
--- this file would have loaded demo tenants and payments into the client's
+-- this file would have loaded demo tenants and payments into the
 -- production database without a word of objection, and the header three lines
 -- above would have been wrong.
 --
@@ -572,8 +572,7 @@ update _tenant set id = ('30000000-0000-4000-8000-' || lpad((100 + n)::text, 12,
  * constraint accepts (it allows 7 to 14) and formatIndianPhone silently does
  * not: it only formats a 13-character +91 number, so every one of these appeared
  * on screen as a raw +9199900000101 next to the correctly formatted 99900 00001
- * of the hand-written ones. Nothing failed; it just looked wrong, which is worse
- * in front of a client.
+ * of the hand-written ones. Nothing failed, but the demo totals were wrong.
  */
 insert into public.tenants (id, name, phone, email)
 select id, name, '+9199900' || lpad((100 + n)::text, 5, '0'), email
@@ -914,8 +913,7 @@ from _owed o where o.pay_state in ('current', 'expected_future') and o.due > rou
  *
  * The first version of this paid a fixed FRACTION of everything ever billed,
  * which on a tenancy twelve months in left three quarters of a year outstanding
- * — one Lower Parel office showed 18.88 lakh, 271 days late. Nobody lets that
- * happen, and a client looking at a demo notices immediately.
+ * One Lower Parel office showed 18.88 lakh, 271 days late, an unrealistic demo balance.
  *
  * So arrears are expressed in MONTHS instead: everything is paid up to a point,
  * and then it stops. Two or three months behind is what a real book carries and

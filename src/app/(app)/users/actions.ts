@@ -11,8 +11,7 @@ import type { AppRole } from '@/lib/types';
  * creating and banning auth users requires SUPABASE_SECRET_KEY, which must never
  * reach the browser.
  *
- * Every role signs in with email and password — see ASSUMPTIONS.md 6.9, a
- * deliberate departure from Section 9's phone + OTP for property managers.
+ * Every role signs in with email and password.
  *
  * IMPORTANT: the secret key bypasses RLS, so these actions are the one place in
  * the system where a permission check has to be written by hand — RLS cannot
@@ -80,7 +79,7 @@ export async function createStaffUser(formData: FormData): Promise<Result> {
   }
 
   // Optional, and contact information only — a phone number is never used to
-  // sign in. Every role uses email and password (ASSUMPTIONS.md 6.9).
+  // sign in. Every role uses email and password.
   let phone: string | null = null;
   if (phoneInput) {
     phone = normaliseIndianPhone(phoneInput);

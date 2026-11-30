@@ -555,7 +555,7 @@ describe('buildReminderMessage — what is said to be owed', () => {
   });
 
   it('never dates the oldest unpaid line, even when it has the date', () => {
-    // Dropped at the client's request on 5 September 2026: the reminder was
+    // The oldest due date is omitted because the reminder was
     // three sentences of arithmetic before it reached the question. The context
     // field is still populated by every caller, so this asserts the message
     // ignores it rather than that the value is absent.

@@ -62,7 +62,7 @@
 --   August CAM as first raised : 3000.00
 --   August CAM after tonight   : 4000.00   <<< re-priced
 --
--- ASSUMPTIONS 3.15 says months already raised keep what they were raised with,
+-- Months already raised keep what they were raised with,
 -- the same rule rent follows. A tenant who paid ₹53,000 in full is now ₹1,000 in
 -- arrears and back on the follow-up list, and staff chase money nobody owes.
 --

@@ -10,7 +10,6 @@
 --   owner_admin      full read/write on everything; only role that manages users
 --                    and property_assignments
 --   accountant       full READ visibility of the whole portfolio; no writes
---                    (see ASSUMPTIONS.md — applied default, one policy to change)
 --   property_manager scoped strictly to public.property_assignments; may log
 --                    payments, set expected_payment_date, and add documents for
 --                    assigned properties/tenants only

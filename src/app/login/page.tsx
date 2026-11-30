@@ -12,8 +12,7 @@ import { createClient } from '@/lib/supabase/client';
  * One way in, for everybody: email and password.
  *
  * All three roles — owner/admin, accountant and property manager — sign in the
- * same way. See ASSUMPTIONS.md 6.9: this is a deliberate departure from build
- * spec Section 9, which had property managers on phone + OTP.
+ * same way, with email and password.
  *
  * Centred and narrow at every width. A sign-in form has no use for 1400px.
  *

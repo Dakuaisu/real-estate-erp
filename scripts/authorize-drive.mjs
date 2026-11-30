@@ -9,8 +9,8 @@
  * Vercel and .env.local. Nobody on the staff ever sees this — one person
  * authorizes, and the refresh token is a server-side secret from then on.
  *
- * Before running, in the Google Cloud console (README section 4.1 has the long
- * version). Note that Google replaced "OAuth consent screen" with "Google Auth
+ * Before running, see Optional Google Drive vault in README.md.
+ * Google replaced "OAuth consent screen" with "Google Auth
  * Platform", so older guides send you to a page that no longer exists:
  *
  *   1. Google Auth Platform -> Get started

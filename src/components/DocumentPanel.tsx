@@ -286,8 +286,7 @@ export function DocumentPanel({
  *
  * Same two roles as uploading, which is what documents_update permits: whoever
  * may attach a document may maintain it. There is deliberately no delete control
- * to sit beside it: Section 7.6 asks for upload, list and "open in Drive" only,
- * and ASSUMPTIONS 4.4 records that as a decision rather than an omission. The
+ * to sit beside it: the panel only supports upload, list and "open in Drive". The
  * database keeps a delete policy for the owner alone, for the row that genuinely
  * has to go — but deleting the row would not touch the file, which lives in
  * Drive and is removed there, so an in-app delete would hide paperwork while

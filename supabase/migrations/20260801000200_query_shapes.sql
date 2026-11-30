@@ -179,7 +179,7 @@ as $$
            u.label       as unit_label,
            pr.name       as property_name,
            -- Floored per lease, not per tenant: someone 5,000 in credit on one
-           -- flat and 5,000 in arrears on another owes 5,000 (ASSUMPTIONS 3.14).
+           -- flat and 5,000 in arrears on another owes 5,000.
            greatest(coalesce(d.total_due, 0) - coalesce(p.total_paid, 0), 0) as outstanding
     from public.leases l
     join public.units u       on u.id = l.unit_id

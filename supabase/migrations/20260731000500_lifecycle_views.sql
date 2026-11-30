@@ -218,8 +218,8 @@ comment on function public.get_expiring_soon(int, date) is
 -- -----------------------------------------------------------------------------
 -- renew_lease() — create the replacement agreement in one transaction.
 --
--- It is a function rather than a sequence of calls from the browser for the
--- reason set out in ASSUMPTIONS 5.11: the app previously did a multi-step write
+-- It is a function rather than a sequence of calls from the browser because
+-- the app previously did a multi-step write
 -- as separate API calls, and a failure between them left the data half-changed
 -- and silently wrong. A renewal is three writes — create the new agreement, copy
 -- its terms across, close the old one — and a half-done renewal is a unit with

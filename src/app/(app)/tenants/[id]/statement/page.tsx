@@ -521,7 +521,7 @@ export default function TenantStatementPage() {
 
           {/*
             Credit sits apart from the total on purpose: money paid ahead on one
-            shop does not reduce what is owed on another (ASSUMPTIONS 3.14).
+            shop does not reduce what is owed on another.
           */}
           {credit > 0 ? (
             <div className="mt-4">

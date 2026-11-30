@@ -51,7 +51,7 @@
 --
 -- identical before and after, and 03_manager_scope_test.sql asserts it.
 --
--- The INSERT…RETURNING rule from ASSUMPTIONS 5.20 is respected throughout: every
+-- To support INSERT ... RETURNING, every
 -- policy here is phrased on a column of the row resolved against a DIFFERENT
 -- table (unit_id against units, lease_id against leases, property_id against
 -- properties), so none of them asks a STABLE function to see a tuple its own

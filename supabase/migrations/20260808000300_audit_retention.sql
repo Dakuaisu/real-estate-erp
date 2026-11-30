@@ -7,9 +7,8 @@
 -- carrying a full before/after jsonb copy, and 20260804000600 added rent_dues —
 -- the largest table in the system, which gains a row per lease per month from
 -- the nightly job, every one of which writes a second row here. Nothing in the
--- application reads any of it, by an explicit decision recorded in
--- ASSUMPTIONS.md; that decision is not reopened here. What it did not cover is
--- growth, and there is no retention policy, no partitioning and no archival
+-- application reads any of it. The table can grow without a retention policy,
+-- partitioning or archival
 -- anywhere in this schema. Left alone it becomes the largest table in the
 -- database and the slowest part of every backup and restore.
 --

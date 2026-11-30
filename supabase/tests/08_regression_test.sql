@@ -48,7 +48,7 @@ values
 
 \echo ''
 \echo '=== a billed month keeps the amount it was billed with ==========='
--- ASSUMPTIONS 3.15: months already raised keep what they were raised with, the
+-- Months already raised keep what they were raised with, the
 -- same rule rent follows. 20260808000500 broke this by giving the routine
 -- current-month path a DO UPDATE that was written for a different case.
 do $$

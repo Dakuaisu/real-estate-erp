@@ -1182,7 +1182,7 @@ begin
 end $$;
 
 -- A tenant in credit on one lease and in arrears on another must not net out,
--- the same rule the directory follows (ASSUMPTIONS 3.14).
+-- the same rule the directory follows.
 do $$
 declare
   v_t uuid; v_prop uuid; v_l1 uuid; v_l2 uuid; v_page jsonb; v_sum numeric;

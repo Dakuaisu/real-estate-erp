@@ -18,7 +18,7 @@
  * LOCAL ONLY. These accounts have a published password, so the script refuses to
  * run against anything that is not localhost.
  *
- * All four sign in with email and password — see ASSUMPTIONS.md 6.9.
+ * All four sign in with email and password.
  */
 
 import { createClient } from '@supabase/supabase-js';

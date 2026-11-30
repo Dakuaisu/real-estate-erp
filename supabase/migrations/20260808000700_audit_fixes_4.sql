@@ -56,8 +56,7 @@
 --   * An agreement terminated for cause is billed 45,000 for the month it was
 --     terminated in.
 --
--- It also contradicts ASSUMPTIONS 3.6, which states in writing that rent
--- generation is active-leases-only.
+-- It also violates the rule that rent generation is limited to active leases.
 --
 -- The distinguishing feature of the gap that needed closing is not that the
 -- agreement ended. It is that it ended BECAUSE IT WAS RENEWED — renew_lease is
@@ -127,8 +126,8 @@ $health$;
 --
 -- The premise it rested on was simply false. The comment I wrote said a charge
 -- line with no rule behind it "can only be true of a line whose rule was
--- deleted". It is also true of every ONE-OFF charge: ASSUMPTIONS 3.15 and the
--- Add-a-charge form define a one-off as exactly that shape — kind='charge', a
+-- deleted". It is also true of every one-off charge: the Add-a-charge form
+-- creates a one-off with kind='charge', a
 -- free-text label, no lease_charge_id. The two are indistinguishable in the
 -- schema, and adoption matched on label.
 --
@@ -168,8 +167,7 @@ $health$;
 -- Fixing it properly needs the schema to record WHY a line has no rule — an
 -- origin column separating "raised by a rule that was later deleted" from
 -- "entered by hand" — plus a backfill. That is a change to make deliberately,
--- with its own tests, not on the morning of a deploy. Written up in
--- ASSUMPTIONS 5.25.
+-- with its own tests, not on the morning of a deploy.
 -- -----------------------------------------------------------------------------
 create or replace function public.raise_charge_for_month(p_charge_id uuid, p_period_start date)
 returns boolean
@@ -217,7 +215,7 @@ begin
     (c.lease_id, p_period_start, v_end, v_due_date, c.amount, 'charge', c.name, c.id)
   -- The WHERE restates the partial index's predicate; without it Postgres cannot
   -- infer it. DO NOTHING, so a month already raised keeps the amount it was
-  -- raised with (ASSUMPTIONS 3.15) and a routine re-run changes nothing.
+  -- raised with and a routine re-run changes nothing.
   on conflict (lease_id, period_start, lease_charge_id) where lease_charge_id is not null
     do nothing;
 

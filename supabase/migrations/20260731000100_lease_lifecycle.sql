@@ -159,8 +159,8 @@ create index if not exists documents_expires_on_idx
 -- Rent-due generation becomes bounded by the term.
 --
 -- Previously every active lease generated a rent period on its due day for ever,
--- because the data model had no start or end date to bound it (this was
--- ASSUMPTIONS 3.1). Now that it does, a lease generates only within its term:
+-- because the data model had no start or end date to bound it.
+-- Now that it does, a lease generates only within its term:
 --
 --   * nothing before start_date — so entering next quarter's lease today does
 --     not immediately raise rent for a tenancy that has not begun

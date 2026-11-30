@@ -75,7 +75,7 @@ export default function TenantDetailPage() {
    * this page no longer implies being able to see their agreements. `leases` is
    * RLS-scoped and comes back empty or short, and every figure derived from it
    * is correspondingly partial. Nothing below may state a total, an absence, or
-   * a settled balance without consulting this first (ASSUMPTIONS 6.11, 2.8).
+   * a settled balance without consulting this first.
    */
   const hiddenLeases = data?.hidden_lease_count ?? 0;
   const hasHidden = hiddenLeases > 0;

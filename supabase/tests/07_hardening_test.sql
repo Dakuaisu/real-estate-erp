@@ -118,8 +118,7 @@ end $$;
  * decided on 10 August that a manager MUST be able to place any tenant, so the
  * clause is gone and the escalation comes back with it.
  *
- * That is a deliberate trade, not an oversight, and it is recorded as one in
- * ASSUMPTIONS 2.8. It is also permanent — leases_delete is owner_admin only and
+ * That trade-off is permanent: leases_delete is owner_admin only and
  * my_leased_tenant_ids() counts ended leases — so what remains is attribution:
  * the INSERT writes an audit_log row naming the actor. The assertions below
  * state the consequence out loud rather than leaving it to be discovered.
@@ -134,7 +133,7 @@ select public._assert_rows(
 do $$
 begin
   -- The accepted consequence, asserted so nobody has to rediscover it.
-  perform public._assert_num('and thereby DOES reach their documents — accepted, ASSUMPTIONS 2.8',
+  perform public._assert_num('and thereby reaches their documents',
     (select count(*) from public.documents
       where entity_id = 'cccccccc-0000-0000-0000-0000000000c2'), 1);
 
@@ -329,8 +328,7 @@ end $$;
 -- or silently re-priced a ₹25,000 one-off down to a ₹2,000 recurring amount.
 -- Both reproduced. The cure was repeatedly worse than the disease.
 --
--- So the duplicate is accepted for this release and asserted here deliberately,
--- so that nobody "fixes" it again by accident without reading ASSUMPTIONS 5.25.
+-- This test documents the known duplicate rather than treating it as a failure.
 -- It is visible in the ledger, it stops nothing, and it erases nothing.
 do $$
 declare v_charge uuid; v_lines int; v_month date;
@@ -363,7 +361,7 @@ begin
    where lease_id = 'dddddddd-0000-0000-0000-0000000000c2'
      and kind = 'charge' and period_start = v_month;
   perform public._assert_num(
-    'remove-and-re-add leaves two lines — known, accepted, ASSUMPTIONS 5.25', v_lines, 2);
+    'remove-and-re-add leaves two lines', v_lines, 2);
 
   -- What matters far more than the count: nothing was destroyed, and the
   -- orphan still carries the figure it was billed at.

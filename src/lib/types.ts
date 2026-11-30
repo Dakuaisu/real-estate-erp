@@ -642,7 +642,7 @@ export type StatementAgreement = {
   oldest_unpaid_due_date: string | null;
   /**
    * Paid in advance on THIS agreement. Reported, never deducted from another
-   * agreement's arrears — see ASSUMPTIONS 3.14.
+   * agreement's arrears.
    */
   credit: string;
   lines: StatementLine[];

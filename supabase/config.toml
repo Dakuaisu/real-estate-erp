@@ -7,7 +7,7 @@
 #
 # None of this affects the hosted project. Region (Mumbai / ap-south-1), the SMS
 # provider and the real auth settings are all configured in the dashboard —
-# see README sections 2 and 5.
+# see Deploy to Vercel in README.md.
 # =============================================================================
 
 project_id = "rent-collections"
@@ -60,4 +60,4 @@ enable_confirmations = false
 
 # There is deliberately no [auth.sms] section. Every role signs in with email and
 # password, so no SMS provider is configured and no TRAI DLT registration is
-# needed — see ASSUMPTIONS.md 6.9.
+# needed.

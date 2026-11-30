@@ -176,7 +176,7 @@ as $$
     'total_charged',     coalesce((select sum(charged) from shown_totals), 0),
     'total_still_due',   coalesce((select sum(still_due) from shown_totals), 0),
     -- Floored per agreement before summing: a credit on one never cancels
-    -- arrears on another (ASSUMPTIONS 3.14).
+    -- arrears on another.
     'total_outstanding', coalesce((select sum(outstanding) from lease_totals), 0),
     'total_credit', coalesce((
       select sum(greatest(p.amount - lt.raised, 0))
