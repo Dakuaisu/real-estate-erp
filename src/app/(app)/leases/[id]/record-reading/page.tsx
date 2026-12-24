@@ -19,7 +19,7 @@ import {
   Textarea,
 } from '@/components/ui';
 import { friendlyDbError } from '@/lib/errors';
-import { formatMoney, formatPeriod, parseMoney, todayISO } from '@/lib/format';
+import { formatMoney, formatPeriod, parseMoney, todayISO, unitsBetween } from '@/lib/format';
 import { keys } from '@/lib/query';
 import { createClient } from '@/lib/supabase/client';
 import type { ElectricityReading } from '@/lib/types';
@@ -227,7 +227,7 @@ export default function RecordReadingPage() {
 
   const units =
     openingNum != null && closingNum != null && closingNum >= openingNum
-      ? closingNum - openingNum
+      ? unitsBetween(openingNum, closingNum)
       : null;
   const amount = units != null && rateNum != null ? units * rateNum : null;
 
