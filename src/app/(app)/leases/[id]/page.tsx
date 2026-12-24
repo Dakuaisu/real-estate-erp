@@ -509,7 +509,7 @@ export default function LeaseDetailPage() {
                       : 'Not billed here',
                 },
                 {
-                  label: 'Deposit held',
+                  label: 'Agreed deposit',
                   value: lease.deposit != null ? formatMoney(lease.deposit) : '—',
                 },
                 { label: 'Escalation terms', value: lease.escalation_terms?.notes ?? '—' },
