@@ -26,7 +26,8 @@ const ALLOWED: Record<string, string[]> = {
   docx: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
   xls: ['application/vnd.ms-excel'],
   xlsx: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-  csv: ['text/csv', 'application/csv'],
+  // Browsers on Windows take the type from the registry, where Excel claims .csv.
+  csv: ['text/csv', 'application/csv', 'application/vnd.ms-excel'],
   txt: ['text/plain'],
 };
 
