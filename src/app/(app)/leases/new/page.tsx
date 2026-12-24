@@ -224,7 +224,7 @@ export default function NewLeasePage() {
 
     const unreadable = (
       [
-        ['deposit', 'Deposit held'],
+        ['deposit', 'Agreed deposit'],
         ['electricity_rate', 'Price per electricity unit'],
         ['brokerage_amount', 'Brokerage'],
       ] as const
@@ -444,7 +444,7 @@ export default function NewLeasePage() {
                 />
               </Field>
 
-              <Field label="Deposit held" hint="Optional.">
+              <Field label="Agreed deposit" hint="Optional.">
                 <TextInput name="deposit" inputMode="decimal" />
               </Field>
 
