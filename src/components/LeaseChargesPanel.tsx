@@ -14,7 +14,7 @@ import {
   ToggleChip,
 } from '@/components/ui';
 import { friendlyDbError } from '@/lib/errors';
-import { formatMoney, formatPeriod, parsePositiveMoney, todayISO } from '@/lib/format';
+import { formatMoney, formatPeriod, isMonthValue, parsePositiveMoney, todayISO } from '@/lib/format';
 import { createClient } from '@/lib/supabase/client';
 import {
   CHARGE_CATEGORY_LABELS,
@@ -397,6 +397,10 @@ function AddChargeForm({
       setError('Give the charge a name, so it can be explained on a bill.');
       return;
     }
+    if (!isMonthValue(month)) {
+      setError('Choose the month, like 2026-12.');
+      return;
+    }
 
     setBusy(true);
     const supabase = createClient();
@@ -503,7 +507,7 @@ function AddChargeForm({
         </Field>
       </div>
 
-      {recurring ? (
+      {recurring && isMonthValue(month) ? (
         <InfoNote>
           This will be added to every month&apos;s rent from {formatPeriod(`${month}-01`)} until you
           stop it. Months already billed keep the amount they were billed at.

@@ -7,6 +7,7 @@ import {
   addMonths,
   addYears,
   dayAfter,
+  isMonthValue,
   isUnreadableMoney,
   oneYearLess,
   parseMoney,
@@ -193,6 +194,17 @@ describe('parseMoney', () => {
     expect(parsePositiveMoney('0')).toBeNull();
     expect(parsePositiveMoney('-100')).toBeNull();
     expect(parsePositiveMoney('100')).toBe(100);
+  });
+});
+
+describe('isMonthValue', () => {
+  it('accepts only a complete month', () => {
+    expect(isMonthValue('2026-12')).toBe(true);
+    // '' is what a blank or half-typed month field reports; the rest can be typed
+    // where the browser shows the field as a plain text box.
+    for (const value of [null, '', '2026', '2026/12', '2026-13', 'Dec 2026']) {
+      expect(isMonthValue(value)).toBe(false);
+    }
   });
 });
 
