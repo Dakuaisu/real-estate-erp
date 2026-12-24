@@ -11,6 +11,10 @@ describe('checkUploadType', () => {
     expect(checkUploadType('agreement.pdf', 'application/pdf').ok).toBe(true);
   });
 
+  it('accepts a CSV with the type Windows gives it when Excel is installed', () => {
+    expect(checkUploadType('tenants.csv', 'application/vnd.ms-excel')).toEqual({ ok: true });
+  });
+
   it('rejects an extension that is not on the list', () => {
     expect(checkUploadType('payload.exe', 'application/octet-stream').ok).toBe(false);
   });
