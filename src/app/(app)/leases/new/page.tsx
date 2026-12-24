@@ -20,7 +20,7 @@ import {
   TextInput,
 } from '@/components/ui';
 import { friendlyDbError } from '@/lib/errors';
-import { parseMoney, todayISO } from '@/lib/format';
+import { isUnreadableMoney, parseMoney, todayISO } from '@/lib/format';
 import { LIST_LIMIT, STALE, isTruncated, keys } from '@/lib/query';
 import { createClient } from '@/lib/supabase/client';
 import { PAID_BY_OPTIONS, REGISTRATION_STATUS_OPTIONS } from '@/lib/types';
@@ -219,6 +219,19 @@ export default function NewLeasePage() {
     if (dueDay == null || dueDay < 1 || dueDay > 31) {
       setBusy(false);
       setError('The rent due day must be a number between 1 and 31.');
+      return;
+    }
+
+    const unreadable = (
+      [
+        ['deposit', 'Deposit held'],
+        ['electricity_rate', 'Price per electricity unit'],
+        ['brokerage_amount', 'Brokerage'],
+      ] as const
+    ).find(([key]) => isUnreadableMoney(text(key) ?? ''));
+    if (unreadable) {
+      setBusy(false);
+      setError(`${unreadable[1]} does not look like a number. Enter it like 50000 or 9.74.`);
       return;
     }
 
