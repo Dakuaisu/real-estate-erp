@@ -225,7 +225,7 @@ export default function NewLeasePage() {
     const unreadable = (
       [
         ['deposit', 'Deposit held'],
-        ['electricity_rate', 'Brokerage paid by'],
+        ['electricity_rate', 'Price per electricity unit'],
         ['brokerage_amount', 'Brokerage'],
       ] as const
     ).find(([key]) => isUnreadableMoney(text(key) ?? ''));
