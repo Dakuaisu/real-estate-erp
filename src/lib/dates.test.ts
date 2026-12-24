@@ -13,6 +13,7 @@ import {
   parseMoney,
   parsePositiveMoney,
   previousDay,
+  unitsBetween,
 } from './format';
 
 /*
@@ -205,6 +206,14 @@ describe('isMonthValue', () => {
     for (const value of [null, '', '2026', '2026/12', '2026-13', 'Dec 2026']) {
       expect(isMonthValue(value)).toBe(false);
     }
+  });
+});
+
+describe('unitsBetween', () => {
+  it('gives the two decimals the database stores', () => {
+    // 4390.3 - 4210.5 is 179.80000000000018 in floating point.
+    expect(unitsBetween(4210.5, 4390.3)).toBe(179.8);
+    expect(unitsBetween(100, 250)).toBe(150);
   });
 });
 

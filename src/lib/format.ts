@@ -285,6 +285,11 @@ export function isUnreadableMoney(input: string): boolean {
   return input.trim() !== '' && parseMoney(input) === null;
 }
 
+/** Units between two meter readings, to the two decimals meter_readings stores. */
+export function unitsBetween(opening: number, closing: number): number {
+  return Math.round((closing - opening) * 100) / 100;
+}
+
 /** parseMoney, but only accepts a figure greater than zero. */
 export function parsePositiveMoney(input: string | null | undefined): number | null {
   const n = parseMoney(input);
