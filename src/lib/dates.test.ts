@@ -7,6 +7,7 @@ import {
   addMonths,
   addYears,
   dayAfter,
+  isUnreadableMoney,
   oneYearLess,
   parseMoney,
   parsePositiveMoney,
@@ -192,6 +193,20 @@ describe('parseMoney', () => {
     expect(parsePositiveMoney('0')).toBeNull();
     expect(parsePositiveMoney('-100')).toBeNull();
     expect(parsePositiveMoney('100')).toBe(100);
+  });
+});
+
+describe('isUnreadableMoney', () => {
+  it('flags text that parseMoney would silently turn into "not set"', () => {
+    for (const typed of ['50k', 'Rs 300000', '12abc', '₹']) {
+      expect(isUnreadableMoney(typed)).toBe(true);
+    }
+  });
+
+  it('accepts a blank field and any figure parseMoney can read', () => {
+    for (const typed of ['', '   ', '0', '₹50,000', '1234.56']) {
+      expect(isUnreadableMoney(typed)).toBe(false);
+    }
   });
 });
 

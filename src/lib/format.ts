@@ -254,6 +254,14 @@ export function parseMoney(input: string | null | undefined): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/**
+ * Text that is neither blank nor a figure. parseMoney returns null for both, so
+ * a form that stores null as "not set" has to refuse this first.
+ */
+export function isUnreadableMoney(input: string): boolean {
+  return input.trim() !== '' && parseMoney(input) === null;
+}
+
 /** parseMoney, but only accepts a figure greater than zero. */
 export function parsePositiveMoney(input: string | null | undefined): number | null {
   const n = parseMoney(input);

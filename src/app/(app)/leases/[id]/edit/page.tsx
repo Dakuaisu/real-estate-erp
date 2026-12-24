@@ -20,7 +20,7 @@ import {
   Textarea,
 } from '@/components/ui';
 import { friendlyDbError } from '@/lib/errors';
-import { parseMoney, todayISO } from '@/lib/format';
+import { isUnreadableMoney, parseMoney, todayISO } from '@/lib/format';
 import { keys } from '@/lib/query';
 import { createClient } from '@/lib/supabase/client';
 import {
@@ -219,6 +219,19 @@ export default function EditLeasePage() {
     const dueDay = parseMoney(form.dueDay);
     if (dueDay == null || dueDay < 1 || dueDay > 31) {
       setError('The rent due day must be a number between 1 and 31.');
+      return;
+    }
+
+    // Saving these as they are would clear the figure already on the agreement.
+    const unreadable = (
+      [
+        ['Agreed deposit', form.deposit],
+        ['Price per electricity unit', form.electricityRate],
+        ['Brokerage', form.brokerageAmount],
+      ] as const
+    ).find(([, typed]) => isUnreadableMoney(typed));
+    if (unreadable) {
+      setError(`${unreadable[0]} does not look like a number. Enter it like 50000 or 9.74.`);
       return;
     }
 
