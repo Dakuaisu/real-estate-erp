@@ -131,16 +131,19 @@ console.log(`  ${authUrl}\n`);
  * title argument: without it, start reads the quoted URL as a window title and
  * opens nothing at all.
  */
+const launch = (command, args, options) => {
+  const child = spawn(command, args, { detached: true, stdio: 'ignore', ...options });
+  // A command that does not exist is reported here rather than thrown, and
+  // without a listener that would end the script.
+  child.on('error', () => {});
+  child.unref();
+};
+
 try {
   if (process.platform === 'win32') {
-    spawn('cmd', ['/c', 'start', '""', `"${authUrl}"`], {
-      detached: true,
-      stdio: 'ignore',
-      windowsVerbatimArguments: true,
-    }).unref();
+    launch('cmd', ['/c', 'start', '""', `"${authUrl}"`], { windowsVerbatimArguments: true });
   } else {
-    const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
-    spawn(opener, [authUrl], { detached: true, stdio: 'ignore' }).unref();
+    launch(process.platform === 'darwin' ? 'open' : 'xdg-open', [authUrl]);
   }
 } catch {
   // Ignore: the user can paste it.
