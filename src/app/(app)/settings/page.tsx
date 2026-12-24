@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Field, Fieldset, PageHeader, Panel, Radio } from '@/components/ui';
+import { Fieldset, PageHeader, Panel, Radio } from '@/components/ui';
 import { readWhatsAppRoute, writeWhatsAppRoute, type WhatsAppRoute } from '@/lib/whatsapp';
 
 /**
@@ -54,47 +54,45 @@ function WhatsAppRouteSetting() {
       title="Sending reminders"
       description="Where a reminder opens when you press Message on an agreement."
     >
-      <Fieldset>
-        <Field label="Open WhatsApp in" className="md:col-span-2">
-          {route === null ? (
-            <p className="text-sm text-ink-subtle">Loading…</p>
-          ) : (
-            <div className="space-y-3">
-              <Radio
-                name="whatsapp-route"
-                value="web-new-tab"
-                checked={route === 'web-new-tab'}
-                onChange={() => choose('web-new-tab')}
-                label="A new tab, each time"
-                hint="Opens the conversation in a new browser tab with the message already written. Simple, but WhatsApp does not let one tab be reused, so chasing twenty tenants leaves twenty tabs."
-              />
-              <Radio
-                name="whatsapp-route"
-                value="web-same-tab"
-                checked={route === 'web-same-tab'}
-                onChange={() => choose('web-same-tab')}
-                label="This tab, and Back to return"
-                hint="This tab goes to WhatsApp Web. Send, then press your browser's Back button to come straight back to where you were. Exactly one tab, always."
-              />
-              <Radio
-                name="whatsapp-route"
-                value="copy"
-                checked={route === 'copy'}
-                onChange={() => choose('copy')}
-                label="Just copy the message"
-                hint="Opens nothing at all — the message goes to your clipboard. Best if you already keep WhatsApp Web open in a pinned tab: switch to it, find the tenant, paste. You find the chat yourself."
-              />
-              <Radio
-                name="whatsapp-route"
-                value="app"
-                checked={route === 'app'}
-                onChange={() => choose('app')}
-                label="The WhatsApp desktop app"
-                hint="Fastest, and opens no browser tab — but only where the app is installed. It needs Windows 10 or newer, or a Mac; there is no WhatsApp desktop app for Windows 7. Choosing it without the app makes Message appear to do nothing."
-              />
-            </div>
-          )}
-        </Field>
+      <Fieldset legend="Open WhatsApp in">
+        {route === null ? (
+          <p className="text-sm text-ink-subtle">Loading…</p>
+        ) : (
+          <div className="space-y-3">
+            <Radio
+              name="whatsapp-route"
+              value="web-new-tab"
+              checked={route === 'web-new-tab'}
+              onChange={() => choose('web-new-tab')}
+              label="A new tab, each time"
+              hint="Opens the conversation in a new browser tab with the message already written. Simple, but WhatsApp does not let one tab be reused, so chasing twenty tenants leaves twenty tabs."
+            />
+            <Radio
+              name="whatsapp-route"
+              value="web-same-tab"
+              checked={route === 'web-same-tab'}
+              onChange={() => choose('web-same-tab')}
+              label="This tab, and Back to return"
+              hint="This tab goes to WhatsApp Web. Send, then press your browser's Back button to come straight back to where you were. Exactly one tab, always."
+            />
+            <Radio
+              name="whatsapp-route"
+              value="copy"
+              checked={route === 'copy'}
+              onChange={() => choose('copy')}
+              label="Just copy the message"
+              hint="Opens nothing at all — the message goes to your clipboard. Best if you already keep WhatsApp Web open in a pinned tab: switch to it, find the tenant, paste. You find the chat yourself."
+            />
+            <Radio
+              name="whatsapp-route"
+              value="app"
+              checked={route === 'app'}
+              onChange={() => choose('app')}
+              label="The WhatsApp desktop app"
+              hint="Fastest, and opens no browser tab — but only where the app is installed. It needs Windows 10 or newer, or a Mac; there is no WhatsApp desktop app for Windows 7. Choosing it without the app makes Message appear to do nothing."
+            />
+          </div>
+        )}
       </Fieldset>
 
       {/*
