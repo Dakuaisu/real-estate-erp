@@ -86,6 +86,29 @@ export function formatPeriod(periodStart: string): string {
   return periodFmt.format(parseISODate(periodStart));
 }
 
+/**
+ * A complete "YYYY-MM", which is the only thing that may be formatted as a month
+ * or sent to the database as one.
+ *
+ * Other things do arrive. `<input type="month">` reports '' for a field that is
+ * blank OR half-typed, browsers that show it as a plain text box pass anything
+ * through, and the tenant statement also reads ?month= off the address bar.
+ * formatPeriod turns '' into "Jan 1900" and throws on "2026/12".
+ *
+ * On the statement '' was the dangerous one: it is falsy, so p_month went null
+ * and the RPC returned the whole-account statement — under a toggle still
+ * reading "One month", above a heading that had relabelled itself "Account
+ * statement". Those two documents state different bottom lines on purpose, and
+ * that one is argued over with a tenant holding their own copy.
+ *
+ * It is also not nullish, so `forMonth ?? 'account'` did not catch it and the
+ * state got its own cache entry keyed '' holding a second copy of the account
+ * statement.
+ */
+export function isMonthValue(value: string | null): value is string {
+  return value !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
 /*
  * The same month spelled out, for the one place a period is read by somebody
  * outside the office: a WhatsApp reminder. "Aug 2026" is how a ledger writes a

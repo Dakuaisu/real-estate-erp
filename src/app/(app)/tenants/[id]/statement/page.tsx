@@ -13,7 +13,7 @@ import {
   Panel,
   SuccessNote,
 } from '@/components/ui';
-import { formatDate, formatMoney, formatPeriod, todayInIndiaISO } from '@/lib/format';
+import { formatDate, formatMoney, formatPeriod, isMonthValue, todayInIndiaISO } from '@/lib/format';
 import { formatIndianPhone } from '@/lib/phone';
 import { keys } from '@/lib/query';
 import { statementRentLine } from '@/lib/rent';
@@ -35,27 +35,6 @@ import {
 /** "2026-08" for the month containing today. */
 function currentMonth(): string {
   return todayInIndiaISO().slice(0, 7);
-}
-
-/**
- * A complete "YYYY-MM", which is the only thing this page may ask the database
- * for.
- *
- * Two things arrive here that are not one. `<input type="month">` reports '' for
- * a field that is blank OR half-typed, and ?month= comes off the address bar,
- * where it can be empty or a word. Both used to travel straight into the query,
- * and '' is the dangerous one: it is falsy, so p_month went null and the RPC
- * returned the whole-account statement — under a toggle still reading "One
- * month", above a heading that had relabelled itself "Account statement". Those
- * two documents state different bottom lines on purpose (see below), and this
- * one is argued over with a tenant holding their own copy.
- *
- * It is also not nullish, so `forMonth ?? 'account'` did not catch it and the
- * state got its own cache entry keyed '' holding a second copy of the account
- * statement.
- */
-function isMonthValue(value: string | null): value is string {
-  return value !== null && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
 }
 
 /**

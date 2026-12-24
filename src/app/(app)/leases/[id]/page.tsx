@@ -44,6 +44,7 @@ import {
   formatDate,
   formatMoney,
   formatPeriod,
+  isMonthValue,
   ordinal,
   todayISO,
 } from '@/lib/format';
@@ -834,7 +835,7 @@ function LeaseTools({
     event.preventDefault();
     setError(null);
 
-    if (!month) {
+    if (!isMonthValue(month)) {
       setError('Choose the month this rent was for.');
       return;
     }
@@ -971,7 +972,7 @@ function LeaseTools({
                   required
                 />
               </Field>
-              {month ? (
+              {isMonthValue(month) ? (
                 <p className="text-sm text-ink-muted">
                   Marks rent for {formatPeriod(`${month}-01`)} as owed, due on the {ordinal(lease.due_day)}.
                 </p>
